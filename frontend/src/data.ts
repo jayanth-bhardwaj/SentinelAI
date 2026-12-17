@@ -34,28 +34,38 @@ export type Snapshot = {
   runs: Run[];
   events: { id: number; at: number; action: string }[];
 };
+export type Workspace = Snapshot & { profile: Profile };
 export const utc = (at: number) =>
   new Date(at * 1000).toISOString().slice(11, 19);
 export const stamp = (at: number) =>
   new Date(at * 1000).toISOString().slice(0, 19).replace("T", " ") + " UTC";
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  code?: string;
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
 // Keep the ordinary HttpOnly session unless the browser or preview drops cookies.
 // Restricted webviews may also deny storage, in which case the tab uses memory.
 const tabKey = "sentinel.tab";
+let restrictedFrame = false;
 function readTab() {
   try {
     return sessionStorage.getItem(tabKey);
   } catch {
+    restrictedFrame = window.top !== window.self;
     return null;
   }
 }
+const preview =
+  window.top !== window.self ||
+  location.hostname.endsWith(".preview.chatgpt.site");
+export const directSignIn =
+  new URLSearchParams(location.search).get("signin") === "1";
 let tabToken = readTab();
 function setTab(token: string | null) {
   tabToken = token;
@@ -87,7 +97,7 @@ export function forgetSession() {
 export async function api<T>(
   path: string,
   body?: unknown,
-  probe?: string,
+  auth?: { probe?: string; tab?: boolean },
 ): Promise<T> {
   const response = await fetch("/api/" + path, {
     signal: AbortSignal.timeout(12000),
@@ -96,7 +106,12 @@ export async function api<T>(
     redirect: "error",
     headers: {
       ...(tabToken ? { "X-Sentinel-Session": tabToken } : {}),
-      ...(probe ? { "X-Sentinel-Probe": probe } : {}),
+      ...(auth?.probe ? { "X-Sentinel-Probe": auth.probe } : {}),
+      ...(restrictedFrame
+        ? { "X-Sentinel-Mode": "frame" }
+        : auth?.tab
+          ? { "X-Sentinel-Mode": "tab" }
+          : {}),
       ...(body === undefined
         ? {}
         : { "Content-Type": "application/json", "X-Sentinel": "1" }),
@@ -105,32 +120,63 @@ export async function api<T>(
       ? {}
       : { method: "POST", body: JSON.stringify(body) }),
   });
-  if (!response.ok)
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => null))?.detail;
     throw new ApiError(
-      (await response.json().catch(() => null))?.detail ||
-        "Service unavailable. Try again.",
+      typeof detail === "string"
+        ? detail
+        : detail?.message || "Service unavailable. Try again.",
       response.status,
+      detail?.code,
     );
+  }
   return response.json();
+}
+
+// A preview relay can answer with its own 401. Only treat the application's
+// rejection as an expired session. Never discard a valid tab on a relay error.
+export function sessionRejected(error: unknown) {
+  return (
+    error instanceof ApiError &&
+    error.status === 401 &&
+    error.code === "session_required"
+  );
+}
+
+export async function loadWorkspace(
+  minutes = 15,
+  retry = true,
+): Promise<Workspace> {
+  try {
+    return await api<Workspace>("workspace", { minutes });
+  } catch (error) {
+    if (!retry || !(error instanceof ApiError) || error.status !== 401)
+      throw error;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return api<Workspace>("workspace", { minutes });
+  }
 }
 
 export async function signIn(
   path: "login" | "register" | "demo",
   body: unknown,
-): Promise<Profile> {
-  const { probe } = await api<{ probe: string }>("session-probe", {});
-  const issued = await api<Profile & { tabToken?: string }>(path, body, probe);
+): Promise<Workspace> {
+  // An embedded preview may pass a probe cookie and drop a session cookie later.
+  const mode = preview
+    ? { tab: true }
+    : await api<{ probe: string }>("session-probe", {});
+  const issued = await api<Profile & { tabToken?: string }>(path, body, mode);
   setTab(issued.tabToken ?? null);
-  // Confirm the browser can actually use the new session before rendering private data.
-  let verified: Profile;
+  let workspace: Workspace;
   try {
-    verified = await api<Profile>("me");
+    workspace = await loadWorkspace();
+    const verified = workspace.profile;
     if (verified.username !== issued.username || verified.demo !== issued.demo)
       throw new Error();
-  } catch {
-    forgetSession();
+  } catch (error) {
+    if (sessionRejected(error)) forgetSession();
     throw new Error(
-      "The session could not be verified. Open the preview in a new tab and retry.",
+      "Sign-in succeeded, but the dashboard could not load. Reload to reconnect or open the preview in a new tab.",
     );
   }
   try {
@@ -138,5 +184,5 @@ export async function signIn(
   } catch {
     /* Storage blocked */
   }
-  return verified;
+  return workspace;
 }

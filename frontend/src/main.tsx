@@ -41,15 +41,16 @@ import "@fontsource/ibm-plex-mono/400.css";
 import { Cards, Chart, Health } from "./Charts";
 import {
   api,
-  ApiError,
+  loadWorkspace,
+  directSignIn,
+  sessionRejected,
   signIn,
   showSignIn,
   forgetSession,
   utc,
   stamp,
   type Service,
-  type Snapshot,
-  type Profile,
+  type Workspace,
 } from "./data";
 import "./style.css";
 
@@ -134,7 +135,13 @@ function Modal({
     </dialog>
   );
 }
-function SignIn({ done }: { done: (user: Profile) => void }) {
+function SignIn({
+  done,
+  notice,
+}: {
+  done: (workspace: Workspace) => void;
+  notice: string;
+}) {
   const [register, toggle] = useState(false),
     [error, setError] = useState(""),
     [busy, working] = useState(false);
@@ -187,7 +194,7 @@ function SignIn({ done }: { done: (user: Profile) => void }) {
               autoComplete={register ? "new-password" : "current-password"}
             />
           </label>
-          {error && <p role="alert">{error}</p>}
+          {(error || notice) && <p role="alert">{error || notice}</p>}
           <button disabled={busy} className="primary">
             {register ? "Create account" : "Sign in"}
             <ArrowRight size={16} />
@@ -256,7 +263,13 @@ function Details({ service: s }: { service: Service }) {
   );
 }
 
-function Dashboard({ user, leave }: { user: Profile; leave: () => void }) {
+function Dashboard({
+  initial,
+  leave,
+}: {
+  initial: Workspace;
+  leave: (expired?: boolean) => void;
+}) {
   const [page, view] = useState(0),
     [menu, expand] = useState(false),
     [compact, collapse] = useState(false);
@@ -264,7 +277,7 @@ function Dashboard({ user, leave }: { user: Profile; leave: () => void }) {
     [scenario, choose] = useState(0),
     [name, select] = useState("Payment API");
   const [minutes, range] = useState(15),
-    [data, set] = useState<Snapshot>(),
+    [data, set] = useState(initial),
     [filter, search] = useState("");
   const [error, fail] = useState(""),
     [problem, warn] = useState(""),
@@ -272,6 +285,7 @@ function Dashboard({ user, leave }: { user: Profile; leave: () => void }) {
   const [fetching, loading] = useState(false);
   const serial = useRef(0);
   const pending = useRef(false);
+  const user = data.profile;
   const active = data?.runs.find((x) => !x.stopped);
   const service = data?.services.find((s) => s.service === name);
   const allowed = user.role !== "Viewer";
@@ -280,14 +294,21 @@ function Dashboard({ user, leave }: { user: Profile; leave: () => void }) {
     pending.current = true;
     loading(true);
     try {
-      const next = await api<Snapshot>("overview?minutes=" + minutes);
+      const next = await loadWorkspace(minutes);
       if (id === serial.current) {
+        if (
+          next.profile.username !== user.username ||
+          next.profile.demo !== user.demo
+        ) {
+          leave(true);
+          return;
+        }
         set(next);
         fail("");
       }
     } catch (e) {
       if (id === serial.current) {
-        if (e instanceof ApiError && e.status === 401) leave();
+        if (sessionRejected(e)) leave(true);
         else fail("Live updates interrupted. Retry to refresh the readings.");
       }
     } finally {
@@ -297,8 +318,10 @@ function Dashboard({ user, leave }: { user: Profile; leave: () => void }) {
       }
     }
   }
+  const previousRange = useRef(minutes);
   useEffect(() => {
-    refresh();
+    if (previousRange.current !== minutes) refresh();
+    previousRange.current = minutes;
     const timer = setInterval(() => {
       if (!pending.current) refresh();
     }, 5000);
@@ -810,14 +833,16 @@ function Dashboard({ user, leave }: { user: Profile; leave: () => void }) {
 }
 
 function App() {
-  const [user, enter] = useState<Profile | null>(),
+  const [workspace, enter] = useState<Workspace | null>(),
+    [notice, setNotice] = useState(""),
     [error, fail] = useState("");
   async function init() {
     try {
-      enter(await api<Profile>("me"));
+      const existing = await loadWorkspace(15, false);
+      enter(directSignIn && existing.profile.demo ? null : existing);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) {
-        if (showSignIn()) {
+      if (sessionRejected(e)) {
+        if (directSignIn || showSignIn()) {
           enter(null);
           return;
         }
@@ -835,7 +860,7 @@ function App() {
   useEffect(() => {
     init();
   }, []);
-  if (user === undefined)
+  if (workspace === undefined)
     return (
       <div className="auth">
         <Brand />
@@ -846,16 +871,21 @@ function App() {
         )}
       </div>
     );
-  return user ? (
+  return workspace ? (
     <Dashboard
-      user={user}
-      leave={() => {
+      initial={workspace}
+      leave={(expired) => {
+        setNotice(
+          expired
+            ? "Your session ended or changed. Sign in again to continue."
+            : "",
+        );
         forgetSession();
         enter(null);
       }}
     />
   ) : (
-    <SignIn done={enter} />
+    <SignIn done={enter} notice={notice} />
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);

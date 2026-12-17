@@ -25,6 +25,7 @@ DB = Annotated[Session, Depends(sessions)]
 SECURE = os.getenv("COOKIE_SECURE", "true").lower() == "true"
 COOKIE = "__Host-sentinel" if SECURE else "sentinel"
 PROBE = COOKIE + "-probe"
+FRAME_COOKIE = "__Host-sentinel-frame"
 TTL = 8 * 3600
 hasher = PasswordHasher()
 dummy = hasher.hash(token_urlsafe(30))
@@ -51,7 +52,7 @@ async def guards(request: Request, call_next):
         ):
             return JSONResponse({"detail": "Payload too large"}, 413)
     response = await call_next(request)
-    if request.url.path.startswith("/api/"):
+    if request.url.path.startswith("/api/") or request.url.path in {"/", "/index.html"}:
         response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Content-Security-Policy"] = (
@@ -77,6 +78,10 @@ def digest(request: Request):
         return sha256(
             b"tab:" + request.headers["X-Sentinel-Session"].encode()
         ).hexdigest()
+    if request.headers.get("X-Sentinel-Mode") == "frame":
+        return sha256(
+            b"tab:" + request.cookies.get(FRAME_COOKIE, "").encode()
+        ).hexdigest()
     return sha256(request.cookies.get(COOKIE, "").encode()).hexdigest()
 
 
@@ -87,7 +92,9 @@ def current(request: Request, db: DB):
         .where(Login.digest == digest(request), Login.expires > now())
     )
     if not user:
-        raise HTTPException(401, "Sign in to continue.")
+        raise HTTPException(
+            401, {"code": "session_required", "message": "Sign in to continue."}
+        )
     return user
 
 
@@ -127,9 +134,21 @@ def session_probe(response: Response):
     return {"probe": nonce}
 
 
+def frame_cookie(response: Response, token: str):
+    # Python 3.12 does not yet expose the Partitioned cookie attribute.
+    # Only server-generated URL-safe tokens (or the empty logout value) reach here.
+    response.headers.append(
+        "Set-Cookie",
+        f"{FRAME_COOKIE}={token}; Path=/; Max-Age={TTL if token else 0}; Secure; HttpOnly; SameSite=None; Partitioned",
+    )
+
+
 def issue(request, response, db, user, action):
     probe = request.headers.get("X-Sentinel-Probe")
-    use_tab = bool(probe and request.cookies.get(PROBE) != probe)
+    mode = request.headers.get("X-Sentinel-Mode")
+    use_tab = mode in {"tab", "frame"} or bool(
+        probe and request.cookies.get(PROBE) != probe
+    )
     token = token_urlsafe(32)
     db.execute(delete(Login).where(Login.digest == digest(request)))
     db.add(
@@ -141,6 +160,8 @@ def issue(request, response, db, user, action):
     )
     audit(db, user, action)
     db.commit()
+    if mode == "frame":
+        frame_cookie(response, token)
     if use_tab:
         # Only fresh, authenticated sessions can return a tab token. Never export cookies.
         return {**profile(user), "tabToken": token}
@@ -214,13 +235,14 @@ def logout(request: Request, response: Response, user: Actor, db: DB):
     db.execute(delete(Login).where(Login.digest == digest(request)))
     audit(db, user, "Signed out")
     db.commit()
-    if "X-Sentinel-Session" not in request.headers:
+    if request.headers.get("X-Sentinel-Mode") == "frame":
+        frame_cookie(response, "")
+    elif "X-Sentinel-Session" not in request.headers:
         response.delete_cookie(COOKIE, secure=SECURE, httponly=True, samesite="lax")
     return {"ok": True}
 
 
-@app.get("/api/overview")
-def overview(user: Actor, db: DB, minutes: Annotated[int, Query(ge=1, le=60)] = 15):
+def read_snapshot(user: User, db: Session, minutes: int):
     at = now()
     runs = db.scalars(
         select(Run).where(Run.user_id == user.id).order_by(Run.id.desc()).limit(100)
@@ -232,6 +254,22 @@ def overview(user: Actor, db: DB, minutes: Annotated[int, Query(ge=1, le=60)] = 
         .limit(100)
     ).all()
     return dict(**snapshot(at, runs, minutes), runs=runs, events=events)
+
+
+@app.get("/api/overview")
+def overview(user: Actor, db: DB, minutes: Annotated[int, Query(ge=1, le=60)] = 15):
+    return read_snapshot(user, db, minutes)
+
+
+class WorkspaceQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    minutes: int = Field(default=15, ge=1, le=60)
+
+
+@app.post("/api/workspace")
+def workspace(query: WorkspaceQuery, user: Actor, db: DB):
+    # Verify identity and load readings in one request under the same session.
+    return {"profile": profile(user), **read_snapshot(user, db, query.minutes)}
 
 
 @app.post("/api/runs", status_code=201)

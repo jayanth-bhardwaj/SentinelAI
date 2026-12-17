@@ -28,7 +28,7 @@ On Linux use `python3 -m venv .venv` then `source .venv/bin/activate` for the fi
 
 ## Accounts
 
-Open the account menu to leave the session-only demo and register. Usernames accept 3–32 ASCII letters, digits, underscores, dots or hyphens. Passwords require 12–128 characters. A new account has Viewer access. A trusted workspace owner can grant persistent simulation rights with `python -m backend.role USERNAME Analyst`. Reload the dashboard after a role change. No default credentials are provided.
+Open `/?signin=1` to skip the automatic demo, or use the account menu to leave the session-only demo and register. Usernames accept 3–32 ASCII letters, digits, underscores, dots or hyphens. Passwords require 12–128 characters. A new account has Viewer access. A trusted workspace owner can grant persistent simulation rights with `python -m backend.role USERNAME Analyst`. Reload the dashboard after a role change. No default credentials are provided.
 
 ## Verification
 
@@ -36,6 +36,8 @@ Open the account menu to leave the session-only demo and register. Usernames acc
 - `python -m alembic check` compares MySQL with the current models.
 - `npm --prefix frontend run build` type-checks and bundles the console.
 - Run the browser smoke test against a disposable development instance. Install Playwright with `python -m pip install playwright` and `python -m playwright install chromium`. Then run `python frontend/tests/smoke.py`. It creates test records and checks the desktop and mobile flows. SENTINEL_TEST_URL overrides the default localhost URL.
+
+- Run `python frontend/tests/embedded.py` against the same development instance for the cross-site iframe regression test. This uses a loopback parent page and checks sign-in, an interrupted first request, polling, reload and logout.
 
 ## Project documents
 

@@ -182,3 +182,49 @@ def test_administrator_without_cookies(engine):
     assert c.post("/api/runs", json=payload).status_code == 201
     assert c.post("/api/logout").status_code == 200
     assert c.get("/api/overview").status_code == 401
+
+
+def test_preview_requests_tab_even_if_probe_cookie_survives(engine):
+    c = client()
+    probe = c.post("/api/session-probe").json()["probe"]
+    result = c.post(
+        "/api/demo", headers={"X-Sentinel-Mode": "tab", "X-Sentinel-Probe": probe}
+    )
+    token = result.json()["tabToken"]
+    assert COOKIE not in c.cookies
+    missing = c.post("/api/workspace", json={})
+    assert (
+        missing.status_code == 401
+        and missing.json()["detail"]["code"] == "session_required"
+    )
+    c.headers.update({"X-Sentinel-Session": token})
+    result = c.post("/api/workspace", json={"minutes": 5})
+    assert result.headers["cache-control"] == "no-store"
+    assert result.json()["profile"]["demo"]
+    assert result.json()["series"][-1]["at"] - result.json()["series"][0]["at"] == 300
+    assert c.post("/api/workspace", json={"minutes": 1000}).status_code == 422
+    assert c.post("/api/workspace", json={"user_id": 1}).status_code == 422
+    assert c.post("/api/logout").is_success
+    assert c.post("/api/workspace", json={}).status_code == 401
+
+
+def test_restricted_frame_reload_and_logout(engine):
+    c = client()
+    c.headers["X-Sentinel-Mode"] = "frame"
+    result = c.post("/api/demo")
+    assert "tabToken" in result.json()
+    cookie = result.headers["set-cookie"]
+    assert all(
+        flag in cookie
+        for flag in ["HttpOnly", "Secure", "Partitioned", "SameSite=None"]
+    )
+    assert c.post("/api/workspace", json={}).status_code == 200
+    assert (
+        c.post(
+            "/api/workspace", json={}, headers={"X-Sentinel-Session": "invalid"}
+        ).status_code
+        == 401
+    )
+    logout = c.post("/api/logout")
+    assert "Max-Age=0" in logout.headers["set-cookie"]
+    assert c.post("/api/workspace", json={}).status_code == 401
