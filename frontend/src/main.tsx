@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 import "@fontsource-variable/inter";
 import "@fontsource/ibm-plex-mono/400.css";
+import { Projects } from "./Projects";
 import { Cards, Chart, Health } from "./Charts";
 import {
   api,
@@ -45,7 +46,6 @@ import {
   directSignIn,
   sessionRejected,
   signIn,
-  showSignIn,
   forgetSession,
   utc,
   stamp,
@@ -168,8 +168,8 @@ function SignIn({
         <h1>{register ? "Create an account" : "Sign in"}</h1>
         <p>
           {register
-            ? "New accounts have Viewer access. Use the demo to run simulations."
-            : "Access your SentinelAI workspace."}
+            ? "Create private projects to import data and connect services."
+            : "Monitor your applications, infrastructure and data."}
         </p>
         <form onSubmit={submit}>
           <label>
@@ -263,7 +263,7 @@ function Details({ service: s }: { service: Service }) {
   );
 }
 
-function Dashboard({
+function SimulationLab({
   initial,
   leave,
 }: {
@@ -842,17 +842,8 @@ function App() {
       enter(directSignIn && existing.profile.demo ? null : existing);
     } catch (e) {
       if (sessionRejected(e)) {
-        if (directSignIn || showSignIn()) {
-          enter(null);
-          return;
-        }
-        try {
-          enter(await signIn("demo", {}));
-          return;
-        } catch (err) {
-          fail((err as Error).message);
-          return;
-        }
+        enter(null);
+        return;
       }
       fail("Unable to reach SentinelAI.");
     }
@@ -871,21 +862,18 @@ function App() {
         )}
       </div>
     );
-  return workspace ? (
-    <Dashboard
-      initial={workspace}
-      leave={(expired) => {
-        setNotice(
-          expired
-            ? "Your session ended or changed. Sign in again to continue."
-            : "",
-        );
-        forgetSession();
-        enter(null);
-      }}
-    />
-  ) : (
-    <SignIn done={enter} notice={notice} />
-  );
+  function leave(expired?: boolean) {
+    setNotice(
+      expired
+        ? "Your session ended or changed. Sign in again to continue."
+        : "",
+    );
+    forgetSession();
+    enter(null);
+  }
+  if (!workspace) return <SignIn done={enter} notice={notice} />;
+  if (workspace.profile.demo)
+    return <SimulationLab initial={workspace} leave={leave} />;
+  return <Projects initial={workspace} leave={leave} brand={<Brand />} />;
 }
 createRoot(document.getElementById("root")!).render(<App />);

@@ -18,6 +18,7 @@ def test_console(browser, strip_cookies=None):
         page.get_by_role("button", name=name, exact=True).click()
 
     page.goto(os.getenv("SENTINEL_TEST_URL", "http://localhost:8100"))
+    click("Explore demo workspace")
     expect(page.locator(".ring strong")).to_have_text("100%")
     click("Latency")
     page.get_by_label("Time range").select_option("30")
@@ -59,16 +60,15 @@ def test_console(browser, strip_cookies=None):
         page.get_by_label("Username").fill(username)
         page.get_by_label("Password").fill(password)
         click(submit)
-        expect(page.locator(".ring strong")).to_have_text("100%")
+        expect(page.locator("h1")).to_have_text("What do you want to monitor?")
         page.reload()
-        expect(page.locator(".ring strong")).to_have_text("100%")
+        expect(page.locator("h1")).to_have_text("What do you want to monitor?")
         expect(page.locator(".account")).to_contain_text(username)
         expect(page.get_by_text("Run simulation")).to_have_count(0)
         assert page.evaluate("!!sessionStorage.getItem('sentinel.tab')") == bool(
             strip_cookies
         )
         click("Open menu")
-        page.locator(".account").click()
         click("Sign out")
     expect(page.locator("h1")).to_have_text("Sign in")
     assert not page.evaluate("sessionStorage.getItem('sentinel.tab')")

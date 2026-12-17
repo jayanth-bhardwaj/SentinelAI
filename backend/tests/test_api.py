@@ -44,7 +44,7 @@ def test_auth(engine):
     assert c.get("/api/overview").status_code == 401
     creds = {"username": "tester", "password": token_urlsafe(24)}
     response = c.post("/api/register", json=creds)
-    assert response.json()["role"] == "Viewer"
+    assert response.json()["role"] == "Member"
     assert all(
         flag in response.headers["set-cookie"]
         for flag in ("HttpOnly", "Secure", "SameSite=lax")
@@ -179,7 +179,7 @@ def test_administrator_without_cookies(engine):
     profile = c.get("/api/me").json()
     assert profile["role"] == "Administrator" and "tabToken" not in profile
     assert c.get("/api/overview").status_code == 200
-    assert c.post("/api/runs", json=payload).status_code == 201
+    assert c.post("/api/runs", json=payload).status_code == 403
     assert c.post("/api/logout").status_code == 200
     assert c.get("/api/overview").status_code == 401
 
@@ -228,3 +228,124 @@ def test_restricted_frame_reload_and_logout(engine):
     logout = c.post("/api/logout")
     assert "Max-Age=0" in logout.headers["set-cookie"]
     assert c.post("/api/workspace", json={}).status_code == 401
+
+
+def member():
+    c = client()
+    resp = c.post(
+        "/api/register",
+        json={"username": token_urlsafe(10), "password": token_urlsafe(20)},
+    )
+    assert resp.is_success
+    return c
+
+
+def test_private_projects_and_no_synthetic_readings(engine):
+    a, b = member(), member()
+    initial = a.post("/api/workspace", json={}).json()
+    assert not any(initial[k] for k in ("series", "services", "projects", "runs"))
+    project = {"name": "Orders", "kind": "api"}
+    resp = a.post("/api/projects", json=project)
+    assert resp.status_code == 201
+    path = "/api/projects/" + str(resp.json()["id"])
+    assert a.get(path).json()["readings"] == []
+    assert a.post("/api/projects", json=project).status_code == 409
+    assert b.post("/api/workspace", json={}).json()["projects"] == []
+    assert b.get(path).status_code == 404
+    assert b.post(path + "/key").status_code == 404
+    assert b.post(path + "/import", json={"records": [{"value": 1}]}).status_code == 404
+    assert b.delete(path).status_code == 404
+    demo = client()
+    demo.post("/api/demo")
+    assert demo.post("/api/projects", json=project).status_code == 403
+    assert demo.get(path).status_code == 403
+    assert b.post("/api/projects", json=project).is_success
+    assert a.delete(path).is_success
+    assert a.get(path).status_code == 404
+
+
+def test_key_scope_and_rotation(engine):
+    a = member()
+    p = a.post("/api/projects", json={"name": "Orders", "kind": "api"}).json()
+    path = f"/api/projects/{p['id']}"
+    key = a.post(path + "/key").json()["key"]
+    sender = TestClient(
+        app, base_url="https://testserver", headers={"authorization": "Bearer " + key}
+    )
+    assert sender.get(path).status_code == 401
+    assert sender.post("/api/ingest", json={"event_id": "invalid"}).status_code == 422
+    event = {"event_id": "evt0", "status": 502, "latency_ms": 95.2}
+    assert sender.post("/api/ingest", json=event).json()["accepted"] == 1
+    assert sender.post("/api/ingest", json=event).json()["duplicates"] == 1
+    stored = a.get(path)
+    assert (
+        key not in stored.text
+        and "evt0" not in stored.text
+        and "key_digest" not in stored.text
+    )
+    row = stored.json()["readings"][0]
+    assert (
+        row["origin"] == "api"
+        and row["status"] == 502
+        and row["timestamp"] == row["received"]
+    )
+    key2 = a.post(path + "/key").json()["key"]
+    assert sender.post("/api/ingest", json=event).status_code == 401
+    sender.headers.update({"Authorization": "Bearer " + key2})
+    assert sender.post("/api/ingest", json=event).is_success
+    assert a.delete(path + "/key").is_success
+    assert sender.post("/api/ingest", json=event).status_code == 401
+
+
+def test_project_import(engine):
+    a = member()
+    p = a.post("/api/projects", json={"name": "Pipeline", "kind": "delivery"}).json()
+    path = f"/api/projects/{p['id']}"
+    for invalid in [
+        {"cpu_pct": 110},
+        {"level": "ok", "password": "confidential"},
+        {"timestamp": 1000},
+        {"value": "not numeric"},
+        {"status": 200, "raw_log": "secret"},
+    ]:
+        response = a.post(path + "/import", json={"records": [{"value": 5}, invalid]})
+        assert response.status_code == 422 and "confidential" not in response.text
+    assert not a.get(path).json()["readings"]
+    batch = {"records": [{"level": "error"}] * 1000}
+    assert a.post(path + "/import", json=batch).json()["accepted"] == 1000
+    assert a.post(path + "/import", json=batch).json()["duplicates"] == 1000
+    rows = a.get(path).json()["readings"]
+    assert (
+        len(rows) == 1000
+        and rows[0]["timestamp"] is None
+        and rows[0]["origin"] == "file"
+    )
+    assert (
+        a.post(path + "/import", json={"records": [{"value": 5}] * 1001}).status_code
+        == 422
+    )
+
+
+def test_deleted_readings_cannot_follow_reused_id(engine):
+    from backend.database import Observation
+
+    a, b = member(), member()
+    first = a.post(
+        "/api/projects",
+        json={"kind": "server", "name": "Host A", "records": [{"cpu_pct": 47}]},
+    ).json()
+    path = f"/api/projects/{first['id']}"
+    key = a.post(path + "/key").json()["key"]
+    assert a.delete(path).is_success
+    with Session(engine) as db:
+        assert db.scalar(select(Observation)) is None
+    second = b.post("/api/projects", json={"kind": "server", "name": "Host B"}).json()
+    assert b.get(f"/api/projects/{second['id']}").json()["readings"] == []
+    assert (
+        a.post(
+            "/api/ingest",
+            json={"event_id": "old", "value": 1},
+            headers={"Authorization": "Bearer " + key},
+        ).status_code
+        == 401
+    )

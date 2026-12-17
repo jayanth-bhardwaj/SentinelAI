@@ -44,16 +44,19 @@ def check_preview(browser, parent):
         times=1,
     )
     app.get_by_role("button", name="Sign in", exact=True).click()
-    expect(app.locator(".ring strong")).to_have_text("100%", timeout=12000)
+    expect(app.locator("h1")).to_have_text(
+        "What do you want to monitor?", timeout=12000
+    )
     expect(app.locator(".account")).to_contain_text(username)
     with page.expect_response("**/api/workspace", timeout=12000) as poll:
         pass
     assert poll.value.status == 200
     page.reload()
-    expect(app.locator(".ring strong")).to_have_text("100%", timeout=12000)
+    expect(app.locator("h1")).to_have_text(
+        "What do you want to monitor?", timeout=12000
+    )
     expect(app.locator(".account")).to_contain_text(username)
     app.get_by_role("button", name="Open menu").click()
-    app.locator(".account").click()
     app.get_by_role("button", name="Sign out").click()
     expect(app.locator("h1")).to_have_text("Sign in")
     page.reload()

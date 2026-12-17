@@ -1,3 +1,4 @@
+import type { Project } from "./guides";
 export type Profile = { username: string; role: string; demo: boolean };
 export type Status = "Healthy" | "Degraded" | "Offline";
 export type Service = {
@@ -28,6 +29,7 @@ export type Run = {
   recovery: Service | null;
 };
 export type Snapshot = {
+  projects: Project[];
   at: number;
   services: Service[];
   series: Reading[];
@@ -77,27 +79,14 @@ function setTab(token: string | null) {
   }
 }
 
-export function showSignIn() {
-  try {
-    return Boolean(localStorage.getItem("signed-out"));
-  } catch {
-    return false;
-  }
-}
-
 export function forgetSession() {
   setTab(null);
-  try {
-    localStorage.setItem("signed-out", "1");
-  } catch {
-    /* Storage blocked */
-  }
 }
 
 export async function api<T>(
   path: string,
   body?: unknown,
-  auth?: { probe?: string; tab?: boolean },
+  auth?: { probe?: string; tab?: boolean; remove?: boolean },
 ): Promise<T> {
   const response = await fetch("/api/" + path, {
     signal: AbortSignal.timeout(12000),
@@ -118,7 +107,10 @@ export async function api<T>(
     },
     ...(body === undefined
       ? {}
-      : { method: "POST", body: JSON.stringify(body) }),
+      : {
+          method: auth?.remove ? "DELETE" : "POST",
+          body: JSON.stringify(body),
+        }),
   });
   if (!response.ok) {
     const detail = (await response.json().catch(() => null))?.detail;
@@ -178,11 +170,6 @@ export async function signIn(
     throw new Error(
       "Sign-in succeeded, but the dashboard could not load. Reload to reconnect or open the preview in a new tab.",
     );
-  }
-  try {
-    localStorage.removeItem("signed-out");
-  } catch {
-    /* Storage blocked */
   }
   return workspace;
 }

@@ -17,6 +17,7 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from . import projects
 from .database import ROOT, Audit, Login, Run, User, sessions
 from .simulator import Scenario, sample, snapshot
 
@@ -43,11 +44,12 @@ async def guards(request: Request, call_next):
         # Non-simple header forces cross-origin callers through a denied preflight.
         if (
             request.headers.get("X-Sentinel") != "1"
-            or request.headers.get("sec-fetch-site") == "cross-site"
-        ):
+            and request.url.path != "/api/ingest"
+        ) or request.headers.get("sec-fetch-site") == "cross-site":
             return JSONResponse({"detail": "Request origin rejected"}, 403)
         if (
-            int(request.headers.get("content-length", "0")) > 4096
+            int(request.headers.get("content-length", "0"))
+            > (262144 if request.url.path.startswith("/api/projects") else 4096)
             or "transfer-encoding" in request.headers
         ):
             return JSONResponse({"detail": "Payload too large"}, 413)
@@ -102,8 +104,10 @@ Actor = Annotated[User, Depends(current)]
 
 
 def operator(user: Actor, db: DB):
-    if user.role not in {"Analyst", "Administrator"}:
-        raise HTTPException(403, "An analyst or administrator is required.")
+    if not user.demo or user.role not in {"Analyst", "Administrator"}:
+        raise HTTPException(
+            403, "Simulations are only available in the demo workspace."
+        )
     # Serialize scenario changes within each workspace.
     db.execute(select(User.id).where(User.id == user.id).with_for_update())
     return user
@@ -206,7 +210,7 @@ def register(body: Credentials, request: Request, response: Response, db: DB):
     user = User(
         username=body.username.lower(),
         password_hash=hasher.hash(body.password),
-        role="Viewer",
+        role="Member",
     )
     db.add(user)
     try:
@@ -244,16 +248,25 @@ def logout(request: Request, response: Response, user: Actor, db: DB):
 
 def read_snapshot(user: User, db: Session, minutes: int):
     at = now()
-    runs = db.scalars(
-        select(Run).where(Run.user_id == user.id).order_by(Run.id.desc()).limit(100)
-    ).all()
     events = db.scalars(
         select(Audit)
         .where(Audit.user_id == user.id)
         .order_by(Audit.id.desc())
         .limit(100)
     ).all()
-    return dict(**snapshot(at, runs, minutes), runs=runs, events=events)
+    if not user.demo:
+        return {
+            "at": at,
+            "projects": projects.list_projects(db, user),
+            "events": events,
+            "series": [],
+            "services": [],
+            "runs": [],
+        }
+    runs = db.scalars(
+        select(Run).where(Run.user_id == user.id).order_by(Run.id.desc()).limit(100)
+    ).all()
+    return dict(**snapshot(at, runs, minutes), runs=runs, events=events, projects=[])
 
 
 @app.get("/api/overview")
@@ -307,6 +320,45 @@ def stop(run_id: int, user: Operator, db: DB):
         audit(db, user, f"Stopped #{run.id} · {run.service} · {run.recovery['status']}")
         db.commit()
     return run
+
+
+@app.post("/api/projects", status_code=201)
+def create_project(body: projects.NewProject, user: Actor, db: DB):
+    return projects.create(db, user, body)
+
+
+@app.get("/api/projects/{pid}")
+def project_readings(pid: int, user: Actor, db: DB):
+    return projects.history(db, user, pid)
+
+
+@app.post("/api/projects/{pid}/import")
+def import_readings(pid: int, body: projects.Batch, user: Actor, db: DB):
+    p = projects.owned(db, user, pid, True)
+    result = projects.save_readings(db, p, body.records, "file")
+    db.commit()
+    return result
+
+
+@app.post("/api/projects/{pid}/key")
+def issue_key(pid: int, user: Actor, db: DB):
+    return projects.change_key(db, user, pid, True)
+
+
+@app.delete("/api/projects/{pid}/key")
+def revoke_key(pid: int, user: Actor, db: DB):
+    return projects.change_key(db, user, pid, False)
+
+
+@app.delete("/api/projects/{pid}")
+def remove_project(pid: int, user: Actor, db: DB):
+    projects.remove(db, user, pid)
+    return {"ok": True}
+
+
+@app.post("/api/ingest")
+def ingest_event(body: projects.Event, request: Request, db: DB):
+    return projects.ingest(db, request.headers.get("authorization", ""), body)
 
 
 if (ROOT / "frontend/dist").is_dir():

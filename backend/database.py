@@ -2,7 +2,16 @@ import os
 from pathlib import Path
 
 from dotenv import load_dotenv
-from sqlalchemy import JSON, URL, BigInteger, ForeignKey, String, create_engine
+from sqlalchemy import (
+    JSON,
+    URL,
+    BigInteger,
+    ForeignKey,
+    Index,
+    String,
+    UniqueConstraint,
+    create_engine,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,3 +77,37 @@ def sessions():
 
 
 engine = connect()
+
+
+class Project(Base):
+    """A registered user's private workspace. Demo sessions cannot own projects."""
+
+    __tablename__ = "projects"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "name", name="uq_project_owner_name"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    description: Mapped[str] = mapped_column(String(400), default="")
+    created_at: Mapped[int] = mapped_column(BigInteger)
+    kind: Mapped[str] = mapped_column(String(20))
+    metric_name: Mapped[str] = mapped_column(String(48))
+    key_digest: Mapped[str | None] = mapped_column(String(64), unique=True)
+
+
+class Observation(Base):
+    __tablename__ = "observations"
+    __table_args__ = (
+        Index("ix_project_recent", "project_id", "id"),
+        UniqueConstraint("project_id", "event_key", name="uq_observation_key"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE")
+    )
+    event_key: Mapped[str] = mapped_column(String(64))
+    received: Mapped[int] = mapped_column(BigInteger)
+    observed: Mapped[int | None] = mapped_column(BigInteger)
+    origin: Mapped[str] = mapped_column(String(10))
+    metrics: Mapped[dict] = mapped_column(JSON)

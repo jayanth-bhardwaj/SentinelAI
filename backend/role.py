@@ -11,7 +11,7 @@ from .database import Audit, User, engine
 if __name__ == "__main__":
     cli = ArgumentParser()
     cli.add_argument("username")
-    cli.add_argument("role", choices=["Administrator", "Analyst", "Viewer"])
+    cli.add_argument("role", choices=["Administrator", "Analyst", "Member", "Viewer"])
     args = cli.parse_args()
     with Session(engine) as db:
         user = db.scalar(

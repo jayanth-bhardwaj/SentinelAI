@@ -1,0 +1,1237 @@
+import { Advisor } from "./Advisor";
+import {
+  useEffect,
+  useState,
+  useRef,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  ChevronRight,
+  Cloud,
+  Copy,
+  Database,
+  Download,
+  FileChartColumn,
+  FileText,
+  FolderKanban,
+  GitBranch,
+  Globe,
+  KeyRound,
+  LogOut,
+  Menu,
+  RefreshCw,
+  ScrollText,
+  Server,
+  Trash2,
+  UploadCloud,
+  PlugZap,
+  ShieldCheck,
+} from "lucide-react";
+import {
+  api,
+  loadWorkspace,
+  sessionRejected,
+  stamp,
+  type Workspace,
+} from "./data";
+import {
+  inspect,
+  projectRows,
+  signals,
+  type Scan,
+  type Reading,
+  type Field,
+} from "./inspect";
+import { guides, type Kind, type Project } from "./guides";
+import "./projects.css";
+
+const icons = {
+  api: Globe,
+  server: Server,
+  delivery: GitBranch,
+  logs: FileText,
+  other: Database,
+};
+const kinds = Object.keys(guides) as Kind[];
+const fields = Object.keys(signals) as Field[];
+type Entry = Reading & {
+  id: number;
+  received: number;
+  origin: string;
+  timestamp?: number;
+};
+type History = { project: Project; readings: Entry[]; now: number };
+const views = ["Overview", "Readings", "Connect", "Settings"] as const;
+type View = (typeof views)[number];
+const preview = location.hostname.endsWith(".preview.chatgpt.site");
+const fmt = (value: number) =>
+  value.toLocaleString("en-US", { maximumFractionDigits: 2 });
+const isError = (r: Reading) =>
+  (r.status ?? 0) >= 400 || r.level === "error" || r.level === "critical";
+const hasResult = (r: Reading) => r.status != null || r.level != null;
+const names = (r: Reading, p: Project) =>
+  fields
+    .filter((k) => k !== "timestamp" && r[k] != null)
+    .map((k) => (k === "value" ? p.metric_name : signals[k]) + " · " + r[k])
+    .join("     ");
+function CopyBox({ value }: { value: string }) {
+  const [label, set] = useState("Copy");
+  return (
+    <div className="copybox">
+      <code>{value}</code>
+      <button
+        type="button"
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(value);
+            set("Copied");
+          } catch {
+            set("Select text to copy");
+          }
+        }}
+      >
+        <Copy size={14} />
+        {label}
+      </button>
+    </div>
+  );
+}
+
+function Importer({
+  project,
+  onSave,
+  close,
+  busy,
+  error,
+  initial,
+}: {
+  project?: Project;
+  onSave: (
+    name: string,
+    kind: Kind,
+    description: string,
+    metric_name: string,
+    records: Reading[],
+  ) => void;
+  close: () => void;
+  busy: boolean;
+  error: string;
+  initial: Kind | "file" | null;
+}) {
+  const [scan, set] = useState<Scan>(),
+    [issue, warn] = useState(""),
+    [kind, pick] = useState<Kind>(
+      project?.kind || (initial && initial !== "file" ? initial : "logs"),
+    );
+  const [name, title] = useState(""),
+    [label, metric] = useState(project?.metric_name || "Value");
+  const fileMode = !!project || initial === "file";
+  const { records, invalid } = scan
+    ? projectRows(scan)
+    : { records: [], invalid: 0 };
+  const active = fields.filter((k) => records.some((r) => r[k] !== undefined));
+  async function analyze(file: File | undefined) {
+    if (!file) return;
+    set(undefined);
+    warn("");
+    try {
+      const result = await inspect(file);
+      set(result);
+      title(file.name.replace(/\.[^.]+$/, "").slice(0, 80));
+      if (!project) {
+        pick(
+          result.mapping.status
+            ? "api"
+            : result.mapping.cpu_pct || result.mapping.memory_pct
+              ? "server"
+              : result.mapping.value
+                ? "other"
+                : "logs",
+        );
+        metric(result.mapping.value?.slice(0, 48) || "Value");
+      }
+    } catch (e) {
+      warn((e as Error).message);
+    }
+  }
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    onSave(
+      name.trim(),
+      kind,
+      String(new FormData(event.currentTarget).get("description") || ""),
+      label.trim() || "Value",
+      records,
+    );
+  }
+  const details = guides[kind];
+  return (
+    <div className="setup">
+      <button className="link" onClick={close}>
+        <ArrowLeft size={15} />
+        Back
+      </button>
+      <h1>
+        {fileMode
+          ? project
+            ? "Import into " + project.name
+            : "Inspect a file"
+          : "New project"}
+      </h1>
+      {fileMode && (
+        <>
+          <label
+            className="drop"
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              analyze(e.dataTransfer.files[0]);
+            }}
+          >
+            <UploadCloud size={26} />
+            <strong>
+              {scan ? scan.name : "Choose a file or drop it here"}
+            </strong>
+            <span>CSV, TSV, JSON, JSONL, LOG or TXT · 2 MB · 1,000 rows</span>
+            <input
+              type="file"
+              aria-label="Choose a file"
+              onChange={(e) => {
+                analyze(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+          </label>
+          <p className="hint">
+            <ShieldCheck size={16} />
+            The file stays in your browser. Only mapped readings and project
+            details are saved.
+          </p>
+          {issue && <p role="alert">{issue}</p>}
+        </>
+      )}
+      <form onSubmit={submit}>
+        {scan && (
+          <article className="card pad">
+            <h2>What SentinelAI can show</h2>
+            <p>
+              {records.length.toLocaleString()} of{" "}
+              {scan.rows.length.toLocaleString()} rows contain usable
+              measurements.
+            </p>
+            <div className="chips">
+              {active.includes("status") && <span>HTTP errors</span>}
+              {active.includes("level") && <span>Event outcomes</span>}
+              {active.includes("latency_ms") && <span>Response times</span>}
+              {active.includes("cpu_pct") && <span>CPU usage</span>}
+              {active.includes("memory_pct") && <span>Memory usage</span>}
+              {active.includes("value") && <span>Numeric summary</span>}
+              {active.includes("timestamp") && <span>Dated history</span>}
+            </div>
+            {!records.length && (
+              <p className="callout">
+                Map a column below. Use Custom number for a numeric field like
+                order count or queue size. A timestamp by itself is
+                insufficient.
+              </p>
+            )}
+            {records.length > 0 &&
+              records.some((r) => r.timestamp === undefined) && (
+                <p className="callout">
+                  Undated readings count toward summaries only. Use Unix
+                  seconds, milliseconds or an ISO date with a timezone for
+                  trends.
+                </p>
+              )}
+            {!!invalid && (
+              <p role="alert">
+                {invalid} invalid field values will be ignored. Check the
+                mapping before saving.
+              </p>
+            )}
+            {records.length > 0 && (
+              <p>
+                {active.includes("status")
+                  ? active.includes("latency_ms")
+                    ? "Compare slow responses with HTTP errors in Readings."
+                    : "Add latency_ms to compare response times with HTTP errors."
+                  : active.includes("level")
+                    ? "Use the error filter for failed events. Add duration_ms to compare job times."
+                    : active.includes("cpu_pct") &&
+                        !active.includes("memory_pct")
+                      ? "Include memory_pct to track memory alongside CPU."
+                      : "Report new readings through the API to follow changes continuously."}
+              </p>
+            )}
+            <h3>Review column mapping</h3>
+            <div className="mapping">
+              {fields.map((k) => (
+                <label key={k}>
+                  {signals[k]}
+                  <select
+                    value={scan.mapping[k] || ""}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      set({ ...scan, mapping: { ...scan.mapping, [k]: next } });
+                      if (k === "value" && !project)
+                        metric(next.slice(0, 48) || "Value");
+                    }}
+                  >
+                    <option value="">Skip</option>
+                    {scan.columns.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </div>
+            {!!records.length && (
+              <>
+                <h3>First mapped reading</h3>
+                <code className="sample">{JSON.stringify(records[0])}</code>
+              </>
+            )}
+          </article>
+        )}
+        {!project && (!fileMode || scan) && (
+          <article className="card pad">
+            <label>
+              What are you monitoring?
+              <select
+                value={kind}
+                onChange={(e) => pick(e.target.value as Kind)}
+              >
+                {kinds.map((k) => (
+                  <option key={k} value={k}>
+                    {guides[k].title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <h3>Available insights</h3>
+            <p>{details.show}</p>
+            <h3>What you need</h3>
+            <p>{details.need}</p>
+            <label>
+              Project name
+              <input
+                autoFocus={!fileMode}
+                required
+                maxLength={80}
+                value={name}
+                onChange={(e) => title(e.target.value)}
+                placeholder="e.g. Checkout service"
+              />
+            </label>
+            {(kind === "other" || scan?.mapping.value) && (
+              <label>
+                Custom measurement name and unit
+                <input
+                  maxLength={48}
+                  value={label}
+                  onChange={(e) => metric(e.target.value)}
+                  placeholder="e.g. Orders per hour"
+                />
+              </label>
+            )}
+            <label>
+              Description (optional)
+              <input
+                maxLength={400}
+                name="description"
+                placeholder="Purpose or environment. Leave out credentials."
+              />
+            </label>
+          </article>
+        )}
+        {error && <p role="alert">{error}</p>}
+        <div className="actions">
+          <button type="button" className="outline" onClick={close}>
+            Cancel
+          </button>
+          <button
+            className="primary"
+            disabled={
+              busy ||
+              (!project && !name.trim()) ||
+              (fileMode && !records.length)
+            }
+          >
+            {busy
+              ? "Saving…"
+              : project
+                ? "Import readings"
+                : scan
+                  ? "Create and import"
+                  : "Create project"}
+            <ArrowRight size={16} />
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+function Readings({ rows, p }: { rows: Entry[]; p: Project }) {
+  const [errors, filter] = useState(false);
+  const list = errors ? rows.filter(isError) : rows;
+  return (
+    <article className="card readings">
+      <div className="between">
+        <h2>
+          Readings <span className="count">{list.length}</span>
+        </h2>
+        <button className="link" onClick={() => filter(!errors)}>
+          {errors ? "Show all" : "Errors only"}
+        </button>
+      </div>
+      <div className="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Observation time</th>
+              <th>Source</th>
+              <th>Measurements</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((r) => (
+              <tr key={r.id}>
+                <td>{r.timestamp != null ? stamp(r.timestamp) : "Undated"}</td>
+                <td>{r.origin === "api" ? "API" : "Import"}</td>
+                <td className={isError(r) ? "bad" : ""}>{names(r, p)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {!list.length && <p className="empty">No matching readings.</p>}
+    </article>
+  );
+}
+
+function Metrics({ rows, project: p }: { rows: Entry[]; project: Project }) {
+  const numeric = (
+    ["latency_ms", "cpu_pct", "memory_pct", "value"] as const
+  ).filter((k) => rows.some((r) => r[k] != null));
+  const [selected, choose] = useState<Field>();
+  const key = numeric.find((k) => k === selected) || numeric[0];
+  const measured = rows.filter(hasResult),
+    failed = measured.filter(isError).length;
+  const dated = rows
+    .filter((r) => r.timestamp != null && r[key] != null)
+    .sort((a, b) => a.timestamp! - b.timestamp! || a.id - b.id);
+  const vals = dated.map((r) => Number(r[key]));
+  const min = Math.min(...vals),
+    max = Math.max(...vals),
+    start = dated[0]?.timestamp ?? 0,
+    end = dated.at(-1)?.timestamp ?? 0;
+  const name = (k: Field) => (k === "value" ? p.metric_name : signals[k]);
+  return (
+    <>
+      <div className="realcards">
+        <div className="card">
+          <span>Readings</span>
+          <strong>{fmt(rows.length)}</strong>
+        </div>
+        {!!measured.length && (
+          <div className="card">
+            <span>Errors / outcomes</span>
+            <strong className={failed ? "bad" : ""}>
+              {failed} / {measured.length}
+            </strong>
+          </div>
+        )}
+        {numeric.map((k) => {
+          const values = rows.map((r) => r[k]).filter((v) => v != null);
+          return (
+            <div className="card" key={k}>
+              <span>Avg. {name(k)}</span>
+              <strong>
+                {fmt(values.reduce((a, b) => a + b, 0) / values.length)}
+              </strong>
+            </div>
+          );
+        })}
+      </div>
+      {key && (
+        <article className="card pad trend">
+          <div className="between">
+            <h2>Measurement history</h2>
+            <select
+              aria-label="Trend measurement"
+              value={key}
+              onChange={(e) => choose(e.target.value as Field)}
+            >
+              {numeric.map((k) => (
+                <option key={k} value={k}>
+                  {name(k)}
+                </option>
+              ))}
+            </select>
+          </div>
+          {end > start ? (
+            <>
+              <p>
+                {vals.length} dated readings · Min {fmt(min)} · Max {fmt(max)} ·
+                Latest {fmt(vals[vals.length - 1])}
+              </p>
+              <svg
+                role="img"
+                aria-label={name(key) + " over time"}
+                viewBox="0 0 800 142"
+                preserveAspectRatio="none"
+              >
+                {[5, 38, 71, 104, 137].map((y) => (
+                  <path
+                    key={y}
+                    d={"M0 " + y + "H800"}
+                    stroke="#263448"
+                    strokeDasharray="5 4"
+                  />
+                ))}
+                <polyline
+                  fill="none"
+                  stroke="var(--accent)"
+                  strokeWidth="2"
+                  vectorEffect="non-scaling-stroke"
+                  points={dated
+                    .map(
+                      (r, i) =>
+                        ((r.timestamp! - start) / (end - start)) * 800 +
+                        "," +
+                        (min === max
+                          ? 71
+                          : 137 - ((vals[i] - min) / (max - min)) * 132),
+                    )
+                    .join(" ")}
+                />
+              </svg>
+              <div className="between">
+                <small>{stamp(start)}</small>
+                <small>{stamp(end)}</small>
+              </div>
+            </>
+          ) : (
+            <p>
+              Include two different timestamps with {name(key)} to plot a trend.
+            </p>
+          )}
+        </article>
+      )}
+    </>
+  );
+}
+function Connect({
+  project: p,
+  secret,
+  action,
+  disabled,
+}: {
+  project: Project;
+  secret: string;
+  action: (kind: "issue" | "revoke") => void;
+  disabled: boolean;
+}) {
+  const mode = p.kind === "server" ? "host" : "http";
+  const example =
+    p.kind === "api"
+      ? { status: 200, latency_ms: 125 }
+      : p.kind === "server"
+        ? { cpu_pct: 42, memory_pct: 61 }
+        : p.kind === "other"
+          ? { value: 20 }
+          : { level: "ok" };
+  return (
+    <div className="connect">
+      <article className="card pad">
+        <h2>{guides[p.kind].title}</h2>
+        <p>{guides[p.kind].next}</p>
+        {["api", "server"].includes(p.kind) && (
+          <>
+            <a href="/sentinel_collector.py" download className="link">
+              <Download size={16} />
+              Download Python collector
+            </a>
+            <h3>Collect readings for import</h3>
+            <p>
+              Run this in PowerShell on a machine you control with Python 3.
+              Replace the example address with an authorized, read-only health
+              endpoint if applicable.
+            </p>
+            <CopyBox
+              value={
+                (mode === "host"
+                  ? "python -m pip install psutil"
+                  : '$env:SENTINEL_TARGET = "https://your-service.example/health"') +
+                "\npython sentinel_collector.py " +
+                mode +
+                " --count 3 --interval 10"
+              }
+            />
+            <p>
+              Import the resulting readings.csv file. Use a different --out
+              filename for later runs.
+            </p>
+          </>
+        )}
+      </article>
+      <article className="card pad">
+        <div className="between">
+          <h2>Continuous reporting</h2>
+          <KeyRound size={18} />
+        </div>
+        {preview && (
+          <p className="callout">
+            This private preview requires a browser session. Use file import
+            here. For unattended reporting, deploy SentinelAI at a stable HTTPS
+            address accessible to your sender.
+          </p>
+        )}
+        <p>
+          Send one JSON observation per POST. Keep your project key on the
+          reporting server. Use a unique event ID for each observation and reuse
+          it only when retrying.
+        </p>
+        <CopyBox
+          value={
+            "POST " +
+            (preview ? "https://your-sentinel-host.example" : location.origin) +
+            "/api/ingest\nAuthorization: Bearer <project-key>\nContent-Type: application/json\n\n" +
+            JSON.stringify({ event_id: "unique-event-id", ...example })
+          }
+        />
+        <p>
+          Omit timestamp to use receipt time, or send Unix seconds. Only numeric
+          metrics and approved outcomes are accepted.
+        </p>
+        {["api", "server"].includes(p.kind) && (
+          <>
+            <p>
+              For continuous checks, set SENTINEL_INGEST to the full ingest URL
+              and supply SENTINEL_KEY through your secret manager. Then run the
+              configured collector.
+            </p>
+            <CopyBox
+              value={
+                "python sentinel_collector.py " +
+                mode +
+                " --push --count 0 --interval 60"
+              }
+            />
+          </>
+        )}
+        {secret && (
+          <>
+            <p className="callout">
+              Save this write-only key now. It disappears when you leave this
+              view.
+            </p>
+            <CopyBox value={secret} />
+          </>
+        )}
+        <div className="actions">
+          {p.key_active && (
+            <button
+              className="outline"
+              disabled={disabled}
+              onClick={() => action("revoke")}
+            >
+              Revoke key
+            </button>
+          )}
+          <button
+            className="primary"
+            disabled={disabled}
+            onClick={() => action("issue")}
+          >
+            {p.key_active ? "Replace key" : "Generate key"}
+          </button>
+        </div>
+      </article>
+    </div>
+  );
+}
+
+export function Projects({
+  initial,
+  leave,
+  brand,
+}: {
+  initial: Workspace;
+  leave: (expired?: boolean) => void;
+  brand: ReactNode;
+}) {
+  const [space, setSpace] = useState(initial),
+    [current, select] = useState<Project>(),
+    [history, read] = useState<History>(),
+    [view, change] = useState<View>("Overview");
+  const [setup, configure] = useState<Kind | "file" | null>(null),
+    [audit, log] = useState(false),
+    [menu, expand] = useState(false);
+  const [error, fail] = useState(""),
+    [stale, offline] = useState(false),
+    [busy, wait] = useState(false),
+    [secret, key] = useState(""),
+    [notice, tell] = useState("");
+  const [confirm, ask] = useState<"delete" | "issue" | "revoke" | null>(null);
+  const serial = useRef(0);
+  const user = space.profile;
+  const canWrite = user.role !== "Viewer";
+  const p = history?.project.id === current?.id ? history?.project : current;
+  const rows =
+    history?.project.id === current?.id ? history?.readings || [] : [];
+  function clear() {
+    key("");
+    tell("");
+    fail("");
+    ask(null);
+    expand(false);
+    configure(null);
+    log(false);
+  }
+  function go(project?: Project, next: View = "Overview") {
+    serial.current++;
+    clear();
+    read(undefined);
+    select(project);
+    change(next);
+    window.scrollTo(0, 0);
+  }
+  function start(kind: Kind | "file") {
+    clear();
+    configure(kind);
+    window.scrollTo(0, 0);
+  }
+  async function refresh() {
+    const id = ++serial.current;
+    try {
+      if (current) {
+        const next = await api<History>("projects/" + current.id);
+        if (id !== serial.current) return;
+        read(next);
+      } else {
+        const next = await loadWorkspace();
+        if (id !== serial.current) return;
+        if (next.profile.username !== user.username || next.profile.demo) {
+          leave(true);
+          return;
+        }
+        setSpace(next);
+      }
+      offline(false);
+    } catch (e) {
+      if (id === serial.current) {
+        if (sessionRejected(e)) leave(true);
+        else offline(true);
+      }
+    }
+  }
+  useEffect(() => {
+    refresh();
+    const timer = setInterval(() => {
+      if (!document.hidden) refresh();
+    }, 10000);
+    return () => {
+      serial.current++;
+      clearInterval(timer);
+    };
+  }, [current?.id, audit]);
+  async function run(fn: () => Promise<void>) {
+    wait(true);
+    fail("");
+    try {
+      await fn();
+    } catch (e) {
+      if (sessionRejected(e)) leave(true);
+      else fail((e as Error).message);
+    } finally {
+      wait(false);
+    }
+  }
+  function save(
+    name: string,
+    kind: Kind,
+    description: string,
+    metric_name: string,
+    records: Reading[],
+  ) {
+    run(async () => {
+      if (current) {
+        const r = await api<{ accepted: number; duplicates: number }>(
+          "projects/" + current.id + "/import",
+          { records },
+        );
+        clear();
+        change("Overview");
+        tell(r.accepted + " saved · " + r.duplicates + " duplicates skipped");
+        await refresh();
+      } else {
+        const created = await api<Project>("projects", {
+          name,
+          kind,
+          description,
+          metric_name,
+          records,
+        });
+        setSpace((s) => ({ ...s, projects: [created, ...s.projects] }));
+        go(created, records.length ? "Overview" : "Connect");
+      }
+    });
+  }
+  function manage(action: "issue" | "revoke" | "delete") {
+    if (!p) return;
+    run(async () => {
+      ask(null);
+      if (action === "delete") {
+        await api("projects/" + p.id, {}, { remove: true });
+        setSpace((s) => ({
+          ...s,
+          projects: s.projects.filter((x) => x.id !== p.id),
+        }));
+        go();
+        return;
+      }
+      const result = await api<{ key: string | null }>(
+        "projects/" + p.id + "/key",
+        {},
+        { remove: action === "revoke" },
+      );
+      key(result.key || "");
+      await refresh();
+    });
+  }
+  const lastPush = rows.find((r) => r.origin === "api");
+  const age = lastPush && history ? history.now - lastPush.received : undefined;
+  const status = stale
+    ? "Disconnected"
+    : age != null
+      ? age > 300
+        ? "Reporting stale"
+        : "Receiving data"
+      : rows.length
+        ? "Imported data"
+        : "Awaiting data";
+  const heading = setup
+    ? "Setup"
+    : audit
+      ? "Audit log"
+      : p
+        ? p.name
+        : "Projects";
+  const fileButton = (
+    <button disabled={busy} className="primary" onClick={() => start("file")}>
+      <UploadCloud size={16} />
+      Import file
+    </button>
+  );
+  return (
+    <div className={"shell professional " + (menu ? "expanded" : "")}>
+      {menu && (
+        <button
+          className="shade"
+          onClick={() => expand(false)}
+          aria-label="Dismiss menu"
+        />
+      )}
+      <aside>
+        {brand}
+        <nav>
+          <h3>Workspace</h3>
+          <button
+            className={!current && !setup && !audit ? "selected" : ""}
+            onClick={() => go()}
+          >
+            <FolderKanban size={18} />
+            Projects
+          </button>
+          <button
+            className={audit ? "selected" : ""}
+            onClick={() => {
+              go();
+              log(true);
+            }}
+          >
+            <ScrollText size={18} />
+            Audit log
+          </button>
+          {space.projects.length > 0 && <h3>My projects</h3>}
+          {space.projects.map((pr) => {
+            const Icon = icons[pr.kind];
+            return (
+              <button
+                key={pr.id}
+                title={pr.name}
+                className={pr.id === p?.id ? "selected" : ""}
+                onClick={() => go(pr)}
+              >
+                <Icon size={17} />
+                <span>{pr.name}</span>
+              </button>
+            );
+          })}
+        </nav>
+        <div className="spacer" />
+        <button
+          className="account"
+          title="Sign out"
+          aria-label="Sign out"
+          disabled={busy}
+          onClick={() =>
+            run(async () => {
+              await api("logout", {});
+              leave();
+            })
+          }
+        >
+          <strong>{user.username.slice(0, 2).toUpperCase()}</strong>
+          <span>
+            {user.username}
+            <small>{user.role}</small>
+          </span>
+          <LogOut size={16} />
+        </button>
+      </aside>
+      <section className="workspace">
+        <header>
+          <div className="flex">
+            <button
+              className="mobile"
+              aria-label="Open menu"
+              onClick={() => expand(true)}
+            >
+              <Menu size={19} />
+            </button>
+            <Cloud size={17} />
+            <span>Private workspace</span>
+            <ChevronRight size={14} />
+            <b>{heading}</b>
+          </div>
+          <div className="flex">
+            {p && !setup && (
+              <span
+                className={stale || status === "Reporting stale" ? "stale" : ""}
+              >
+                {status}
+              </span>
+            )}
+            <button title="Refresh" aria-label="Refresh" onClick={refresh}>
+              <RefreshCw size={16} />
+            </button>
+          </div>
+        </header>
+        <main>
+          {stale && (
+            <p role="alert">
+              Refresh failed. The readings may be out of date.{" "}
+              <button onClick={refresh}>Retry</button>
+            </p>
+          )}
+          {error && !setup && <p role="alert">{error}</p>}
+          {notice && (
+            <p className="hint">
+              <Check size={15} />
+              {notice}
+            </p>
+          )}
+          {setup ? (
+            <Importer
+              initial={setup}
+              busy={busy}
+              error={error}
+              onSave={save}
+              project={current}
+              close={clear}
+            />
+          ) : audit ? (
+            <article className="card history">
+              <h2>Workspace activity</h2>
+              {space.events.map((e) => (
+                <div key={e.id} className="audit">
+                  <ShieldCheck size={17} />
+                  {e.action}
+                  <small>{stamp(e.at)}</small>
+                </div>
+              ))}
+            </article>
+          ) : !p ? (
+            <>
+              <div className="between heading">
+                <div>
+                  <h1>
+                    {space.projects.length
+                      ? "Projects"
+                      : "What do you want to monitor?"}
+                  </h1>
+                  <p>
+                    {canWrite
+                      ? "Describe your work, inspect a file or choose a source to see what you can measure."
+                      : "This account has read-only access."}
+                  </p>
+                </div>
+                {canWrite && space.projects.length > 0 && fileButton}
+              </div>
+              {space.projects.length > 0 && (
+                <div className="project-list">
+                  {space.projects.map((pr) => {
+                    const Icon = icons[pr.kind];
+                    return (
+                      <button
+                        key={pr.id}
+                        className="card"
+                        onClick={() => go(pr)}
+                      >
+                        <Icon />
+                        <span>
+                          {pr.name}
+                          <small>{guides[pr.kind].title}</small>
+                        </span>
+                        <ChevronRight size={16} />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {canWrite && (
+                <>
+                  {space.projects.length > 0 && (
+                    <h2 className="new-title">Start another project</h2>
+                  )}
+                  <Advisor start={start} />
+                  <div className="choices">
+                    <button
+                      className="card optfile"
+                      onClick={() => start("file")}
+                    >
+                      <div>
+                        <FileChartColumn />
+                        <UploadCloud size={18} />
+                      </div>
+                      <strong>Inspect a file</strong>
+                      <span>
+                        Find usable measurements in a CSV, JSON or log file
+                        before you import it.
+                      </span>
+                      <b>
+                        Choose file <ArrowRight size={14} />
+                      </b>
+                    </button>
+                    {kinds.map((k, i) => {
+                      const Icon = icons[k];
+                      return (
+                        <button
+                          key={k}
+                          className={"card choice" + i}
+                          onClick={() => start(k)}
+                        >
+                          <div>
+                            <Icon />
+                            <ChevronRight size={17} />
+                          </div>
+                          <strong>{guides[k].title}</strong>
+                          <span>{guides[k].show}</span>
+                          <b>
+                            View setup <ArrowRight size={14} />
+                          </b>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="hint">
+                    <ShieldCheck size={17} />
+                    Only data you connect or import appears in your projects.
+                    Demo activity stays separate.
+                  </p>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <button className="link" onClick={() => go()}>
+                <ArrowLeft size={14} />
+                All projects
+              </button>
+              <div className="between heading">
+                <div>
+                  <h1>{p.name}</h1>
+                  <p>
+                    {guides[p.kind].title}
+                    {p.description ? " · " + p.description : ""}
+                  </p>
+                </div>
+                {canWrite && fileButton}
+              </div>
+              <div className="project-tabs">
+                {views.map((x) => (
+                  <button
+                    className={view === x ? "on" : ""}
+                    key={x}
+                    onClick={() => {
+                      clear();
+                      change(x);
+                    }}
+                  >
+                    {x}
+                  </button>
+                ))}
+              </div>
+              {view === "Overview" && (
+                <>
+                  {!history ? (
+                    <p>Loading readings…</p>
+                  ) : !rows.length ? (
+                    <article className="card pad empty">
+                      <PlugZap size={30} />
+                      <h2>Waiting for your first reading</h2>
+                      <p>{guides[p.kind].need}</p>
+                      <button
+                        className="link"
+                        onClick={() => change("Connect")}
+                      >
+                        See connection steps <ArrowRight size={15} />
+                      </button>
+                    </article>
+                  ) : (
+                    <>
+                      <p className="meta">
+                        Latest {rows.length} readings · Last received{" "}
+                        {stamp(rows[0].received)}
+                        {lastPush
+                          ? " · Last API report " + stamp(lastPush.received)
+                          : ""}
+                      </p>
+                      <Metrics rows={rows} project={p} />
+                      <article className="card pad">
+                        <div className="between">
+                          <h2>What you can monitor next</h2>
+                          <button
+                            className="link"
+                            onClick={() => change("Connect")}
+                          >
+                            Connect <ArrowRight size={14} />
+                          </button>
+                        </div>
+                        {!lastPush && (
+                          <p>
+                            Imports are snapshots. Configure the ingest API for
+                            continuous reporting.
+                          </p>
+                        )}
+                        {!rows.some((r) => r.timestamp != null) && (
+                          <p>
+                            Add a timestamp to see how your measurements change
+                            over time.
+                          </p>
+                        )}
+                        {!rows.some(hasResult) && (
+                          <p>
+                            Add an HTTP status or event level to identify failed
+                            checks.
+                          </p>
+                        )}
+                        {p.kind === "api" &&
+                          !rows.some((r) => r.latency_ms != null) && (
+                            <p>Include latency_ms to track response times.</p>
+                          )}
+                        {p.kind === "server" &&
+                          !rows.some(
+                            (r) => r.cpu_pct != null && r.memory_pct != null,
+                          ) && (
+                            <p>
+                              Report both cpu_pct and memory_pct to compare
+                              resource pressure.
+                            </p>
+                          )}
+                        {lastPush && (
+                          <p>
+                            Compare the times in Readings with your expected
+                            reporting interval. Five minutes without an API
+                            report is marked stale.
+                          </p>
+                        )}
+                      </article>
+                      <Readings rows={rows.slice(0, 10)} p={p} />
+                    </>
+                  )}
+                </>
+              )}
+              {view === "Readings" && <Readings rows={rows} p={p} />}
+              {view === "Connect" && (
+                <Connect
+                  project={p}
+                  secret={secret}
+                  disabled={busy || !canWrite}
+                  action={(action) =>
+                    action === "issue" && !p.key_active
+                      ? manage(action)
+                      : ask(action)
+                  }
+                />
+              )}
+              {view === "Settings" && (
+                <article className="card pad">
+                  <h2>Project settings</h2>
+                  <p>
+                    Created {stamp(p.created_at)} · Project #{p.id} · Up to
+                    10,000 readings retained. The dashboard shows the latest
+                    1,000.
+                  </p>
+                  <p>
+                    Deleting the project permanently removes all its readings
+                    and disables the key. The account audit trail is preserved.
+                  </p>
+                  <button
+                    disabled={busy || !canWrite}
+                    className="outline stop"
+                    onClick={() => ask("delete")}
+                  >
+                    <Trash2 size={16} />
+                    Delete project
+                  </button>
+                </article>
+              )}
+              {confirm && (
+                <div className="confirm">
+                  <article
+                    className="card pad"
+                    role="alertdialog"
+                    aria-label="Confirm change"
+                  >
+                    <h2>
+                      {confirm === "delete"
+                        ? "Delete " + p.name + "?"
+                        : confirm === "issue"
+                          ? "Replace your key?"
+                          : "Revoke your key?"}
+                    </h2>
+                    <p>
+                      {confirm === "delete"
+                        ? "All project readings will be permanently deleted."
+                        : "Any integration using the current key will stop working immediately."}
+                    </p>
+                    <div className="actions">
+                      <button className="outline" onClick={() => ask(null)}>
+                        Cancel
+                      </button>
+                      <button
+                        className="primary"
+                        onClick={() => manage(confirm)}
+                      >
+                        Confirm
+                      </button>
+                    </div>
+                  </article>
+                </div>
+              )}
+            </>
+          )}
+        </main>
+      </section>
+    </div>
+  );
+}

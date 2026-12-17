@@ -1,11 +1,13 @@
 # SentinelAI
 Intelligent Cloud Operations & Security Platform
 
-## First working build
+## Monitor your own work
 
-Explore synthetic health and traffic for six services. A private demo starts automatically on first visit. Pick **Run simulation → Payment API → High API traffic → Start simulation**. Watch service health drop to 83%. Stop the scenario, confirm, then open **Simulations** for the before and after readings. **Audit log** shows the sequence of actions.
+Create an account and describe the work you want to monitor. SentinelAI suggests suitable measurements, inspects supported files locally and explains how to supply missing data. Save approved readings to a private project, review measurements and errors, or connect a reporting service using a project-specific ingest key.
 
-The simulator calculates measurements in Python. It never generates real traffic or inspects the host. The chart reconstructs sample history from timestamps and the latest 100 runs. MySQL saves identity, session digests, run boundaries, initial and recovery evidence, and audit entries. Continuous telemetry ingestion, incident correlation, machine learning, AI investigation and AWS deployment remain future work.
+[Monitoring guide and API contract](docs/monitoring.md)
+
+**Inspect a file** works in the private preview. Continuous reporting requires a reachable installation. **Explore demo workspace** opens a separate synthetic lab. Demo data cannot enter a registered project.
 
 ## Run on a development machine
 
@@ -24,11 +26,11 @@ npm --prefix frontend run build
 python -m uvicorn backend.main:app --port 8100
 ```
 
-On Linux use `python3 -m venv .venv` then `source .venv/bin/activate` for the first two commands. Visit http://localhost:8100. For hot reload, run `npm --prefix frontend run dev` in another terminal and use Vite's local URL. The API stays on port 8100. For HTTPS set COOKIE_SECURE=true before starting the API. Use the private development preview only for synthetic data.
+On Linux use `python3 -m venv .venv` then `source .venv/bin/activate` for the first two commands. Visit http://localhost:8100. For hot reload, run `npm --prefix frontend run dev` in another terminal and use Vite's local URL. The API stays on port 8100. For HTTPS set COOKIE_SECURE=true before starting the API. Use non-sensitive data in development.
 
 ## Accounts
 
-Open `/?signin=1` to skip the automatic demo, or use the account menu to leave the session-only demo and register. Usernames accept 3–32 ASCII letters, digits, underscores, dots or hyphens. Passwords require 12–128 characters. A new account has Viewer access. A trusted workspace owner can grant persistent simulation rights with `python -m backend.role USERNAME Analyst`. Reload the dashboard after a role change. No default credentials are provided.
+Sign-in is the default. Usernames accept 3–32 ASCII letters, digits, underscores, dots or hyphens. Passwords require 12–128 characters. Existing Viewer accounts remain read-only. An operator with database access can grant project creation rights with `python -m backend.role USERNAME Member`. New accounts are Members with access only to their own projects. No default credentials are provided.
 
 ## Verification
 
@@ -39,6 +41,10 @@ Open `/?signin=1` to skip the automatic demo, or use the account menu to leave t
 
 - Run `python frontend/tests/embedded.py` against the same development instance for the cross-site iframe regression test. This uses a loopback parent page and checks sign-in, an interrupted first request, polling, reload and logout.
 
+- Run `python frontend/tests/projects.py` to check project setup, collection of real HTTP measurements from the local test server, mapping, import, duplicate handling, ingest keys and project deletion.
+
 ## Project documents
+
+Earlier simulation milestone documents follow. The monitoring guide supersedes the original default demo and account model.
 
 [Requirements and milestones](docs/requirements.md) · [Architecture and access model](docs/architecture.md) · [Console design](docs/console.md)
