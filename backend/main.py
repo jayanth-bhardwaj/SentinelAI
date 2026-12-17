@@ -24,6 +24,7 @@ app = FastAPI(title="SentinelAI", version="0.1.0")
 DB = Annotated[Session, Depends(sessions)]
 SECURE = os.getenv("COOKIE_SECURE", "true").lower() == "true"
 COOKIE = "__Host-sentinel" if SECURE else "sentinel"
+PROBE = COOKIE + "-probe"
 TTL = 8 * 3600
 hasher = PasswordHasher()
 dummy = hasher.hash(token_urlsafe(30))
@@ -71,6 +72,11 @@ async def invalid(request, exc):
 
 
 def digest(request: Request):
+    # Do not fall through to a different account's cookie on an invalid tab token.
+    if "X-Sentinel-Session" in request.headers:
+        return sha256(
+            b"tab:" + request.headers["X-Sentinel-Session"].encode()
+        ).hexdigest()
     return sha256(request.cookies.get(COOKIE, "").encode()).hexdigest()
 
 
@@ -111,18 +117,33 @@ def profile(user):
     }
 
 
+@app.post("/api/session-probe")
+def session_probe(response: Response):
+    # Non-secret, short-lived test of the full browser / proxy cookie round trip.
+    nonce = token_urlsafe(16)
+    response.set_cookie(
+        PROBE, nonce, max_age=60, httponly=True, secure=SECURE, samesite="lax"
+    )
+    return {"probe": nonce}
+
+
 def issue(request, response, db, user, action):
+    probe = request.headers.get("X-Sentinel-Probe")
+    use_tab = bool(probe and request.cookies.get(PROBE) != probe)
     token = token_urlsafe(32)
     db.execute(delete(Login).where(Login.digest == digest(request)))
     db.add(
         Login(
-            digest=sha256(token.encode()).hexdigest(),
+            digest=sha256((("tab:" if use_tab else "") + token).encode()).hexdigest(),
             user_id=user.id,
             expires=now() + TTL,
         )
     )
     audit(db, user, action)
     db.commit()
+    if use_tab:
+        # Only fresh, authenticated sessions can return a tab token. Never export cookies.
+        return {**profile(user), "tabToken": token}
     response.set_cookie(
         COOKIE, token, max_age=TTL, httponly=True, secure=SECURE, samesite="lax"
     )
@@ -193,7 +214,8 @@ def logout(request: Request, response: Response, user: Actor, db: DB):
     db.execute(delete(Login).where(Login.digest == digest(request)))
     audit(db, user, "Signed out")
     db.commit()
-    response.delete_cookie(COOKIE, secure=SECURE, httponly=True, samesite="lax")
+    if "X-Sentinel-Session" not in request.headers:
+        response.delete_cookie(COOKIE, secure=SECURE, httponly=True, samesite="lax")
     return {"ok": True}
 
 

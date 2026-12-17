@@ -140,3 +140,45 @@ def test_timeline():
     assert len(data["series"]) == 91
     assert data["series"][0]["at"] == 100
     assert data["series"][-1]["rps"] == sum(r["rps"] for r in data["services"])
+
+
+def test_probe_prefers_http_only_session(engine):
+    c = client()
+    probe = c.post("/api/session-probe").json()["probe"]
+    issued = c.post("/api/demo", headers={"X-Sentinel-Probe": probe})
+    assert "tabToken" not in issued.json()
+    assert "HttpOnly" in issued.headers["set-cookie"]
+    assert c.get("/api/me").status_code == 200
+    assert (
+        c.get("/api/me", headers={"X-Sentinel-Session": "expired"}).status_code == 401
+    )
+
+
+def test_administrator_without_cookies(engine):
+    creds = {"username": "preview-admin", "password": token_urlsafe(24)}
+    bootstrap = client()
+    assert bootstrap.post("/api/register", json=creds).status_code == 200
+    bootstrap.post("/api/logout")
+    with Session(engine) as db:
+        db.scalar(select(User)).role = "Administrator"
+        db.commit()
+    c = client()
+    probe = c.post("/api/session-probe").json()["probe"]
+    c.cookies.clear()
+    headers = {"X-Sentinel-Probe": probe}
+    refused = c.post(
+        "/api/login", json={**creds, "password": token_urlsafe(24)}, headers=headers
+    )
+    assert refused.status_code == 401 and "tabToken" not in refused.json()
+    issued = c.post("/api/login", json=creds, headers=headers)
+    assert "set-cookie" not in issued.headers
+    assert issued.headers["cache-control"] == "no-store"
+    token = issued.json()["tabToken"]
+    assert c.get("/api/me").status_code == 401
+    c.headers.update({"X-Sentinel-Session": token})
+    profile = c.get("/api/me").json()
+    assert profile["role"] == "Administrator" and "tabToken" not in profile
+    assert c.get("/api/overview").status_code == 200
+    assert c.post("/api/runs", json=payload).status_code == 201
+    assert c.post("/api/logout").status_code == 200
+    assert c.get("/api/overview").status_code == 401

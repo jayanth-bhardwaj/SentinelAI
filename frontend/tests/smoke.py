@@ -6,9 +6,11 @@ from secrets import token_hex
 from playwright.sync_api import expect, sync_playwright
 
 
-def test_console(browser):
+def test_console(browser, strip_cookies=None):
     page = browser.new_page(viewport={"width": 1366, "height": 900})
-    page.set_default_timeout(6000)
+    if strip_cookies:
+        page.route("**/api/**", strip_cookies)
+    page.set_default_timeout(10000)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
 
@@ -58,12 +60,22 @@ def test_console(browser):
         page.get_by_label("Password").fill(password)
         click(submit)
         expect(page.locator(".ring strong")).to_have_text("100%")
+        page.reload()
+        expect(page.locator(".ring strong")).to_have_text("100%")
+        expect(page.locator(".account")).to_contain_text(username)
         expect(page.get_by_text("Run simulation")).to_have_count(0)
+        assert page.evaluate("!!sessionStorage.getItem('sentinel.tab')") == bool(
+            strip_cookies
+        )
         click("Open menu")
         page.locator(".account").click()
         click("Sign out")
     expect(page.locator("h1")).to_have_text("Sign in")
+    assert not page.evaluate("sessionStorage.getItem('sentinel.tab')")
+    page.reload()
+    expect(page.locator("h1")).to_have_text("Sign in")
     assert not errors, errors
+    page.context.close()
     print("Desktop and mobile smoke tests passed.")
 
 
@@ -71,4 +83,22 @@ if __name__ == "__main__":
     with sync_playwright() as p:
         chromium = p.chromium.launch(executable_path=os.getenv("CHROMIUM"))
         test_console(chromium)
+
+        def strip_cookies(route):
+            # Emulate a preview relay which never forwards Set-Cookie.
+            upstream = p.request.new_context()
+            try:
+                response = upstream.fetch(route.request)
+                headers = {
+                    k: v
+                    for k, v in response.headers.items()
+                    if k not in {"set-cookie", "content-encoding", "content-length"}
+                }
+                route.fulfill(
+                    status=response.status, headers=headers, body=response.body()
+                )
+            finally:
+                upstream.dispose()
+
+        test_console(chromium, strip_cookies)
         chromium.close()

@@ -42,6 +42,9 @@ import { Cards, Chart, Health } from "./Charts";
 import {
   api,
   ApiError,
+  signIn,
+  showSignIn,
+  forgetSession,
   utc,
   stamp,
   type Service,
@@ -140,7 +143,7 @@ function SignIn({ done }: { done: (user: Profile) => void }) {
     working(true);
     try {
       done(
-        await api<Profile>(
+        await signIn(
           e ? (register ? "register" : "login") : "demo",
           e ? Object.fromEntries(new FormData(e.currentTarget)) : {},
         ),
@@ -814,12 +817,12 @@ function App() {
       enter(await api<Profile>("me"));
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
-        if (localStorage.getItem("signed-out")) {
+        if (showSignIn()) {
           enter(null);
           return;
         }
         try {
-          enter(await api<Profile>("demo", {}));
+          enter(await signIn("demo", {}));
           return;
         } catch (err) {
           fail((err as Error).message);
@@ -847,17 +850,12 @@ function App() {
     <Dashboard
       user={user}
       leave={() => {
-        localStorage.setItem("signed-out", "1");
+        forgetSession();
         enter(null);
       }}
     />
   ) : (
-    <SignIn
-      done={(u) => {
-        localStorage.removeItem("signed-out");
-        enter(u);
-      }}
-    />
+    <SignIn done={enter} />
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);
