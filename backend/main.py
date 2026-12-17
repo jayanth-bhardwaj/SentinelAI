@@ -1,0 +1,253 @@
+import os
+import time
+from collections import defaultdict, deque
+from hashlib import sha256
+from secrets import token_urlsafe
+from threading import Lock
+from typing import Annotated
+
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import delete, select, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from .database import ROOT, Audit, Login, Run, User, sessions
+from .simulator import Scenario, sample, snapshot
+
+app = FastAPI(title="SentinelAI", version="0.1.0")
+DB = Annotated[Session, Depends(sessions)]
+SECURE = os.getenv("COOKIE_SECURE", "true").lower() == "true"
+COOKIE = "__Host-sentinel" if SECURE else "sentinel"
+TTL = 8 * 3600
+hasher = PasswordHasher()
+dummy = hasher.hash(token_urlsafe(30))
+attempts = defaultdict(deque)
+lock = Lock()
+
+
+def now():
+    return int(time.time())
+
+
+@app.middleware("http")
+async def guards(request: Request, call_next):
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        # Non-simple header forces cross-origin callers through a denied preflight.
+        if (
+            request.headers.get("X-Sentinel") != "1"
+            or request.headers.get("sec-fetch-site") == "cross-site"
+        ):
+            return JSONResponse({"detail": "Request origin rejected"}, 403)
+        if (
+            int(request.headers.get("content-length", "0")) > 4096
+            or "transfer-encoding" in request.headers
+        ):
+            return JSONResponse({"detail": "Payload too large"}, 413)
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'"
+    )
+    return response
+
+
+class Credentials(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    username: str = Field(pattern=r"^[A-Za-z0-9_.-]{3,32}$")
+    password: str = Field(min_length=12, max_length=128)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid(request, exc):
+    return JSONResponse({"detail": "Check the supplied fields and try again."}, 422)
+
+
+def digest(request: Request):
+    return sha256(request.cookies.get(COOKIE, "").encode()).hexdigest()
+
+
+def current(request: Request, db: DB):
+    user = db.scalar(
+        select(User)
+        .join(Login)
+        .where(Login.digest == digest(request), Login.expires > now())
+    )
+    if not user:
+        raise HTTPException(401, "Sign in to continue.")
+    return user
+
+
+Actor = Annotated[User, Depends(current)]
+
+
+def operator(user: Actor, db: DB):
+    if user.role not in {"Analyst", "Administrator"}:
+        raise HTTPException(403, "An analyst or administrator is required.")
+    # Serialize scenario changes within each workspace.
+    db.execute(select(User.id).where(User.id == user.id).with_for_update())
+    return user
+
+
+Operator = Annotated[User, Depends(operator)]
+
+
+def audit(db, user, action):
+    db.add(Audit(user_id=user.id, action=action, at=now()))
+
+
+def profile(user):
+    return {
+        "username": "Demo analyst" if user.demo else user.username,
+        "role": user.role,
+        "demo": user.demo,
+    }
+
+
+def issue(request, response, db, user, action):
+    token = token_urlsafe(32)
+    db.execute(delete(Login).where(Login.digest == digest(request)))
+    db.add(
+        Login(
+            digest=sha256(token.encode()).hexdigest(),
+            user_id=user.id,
+            expires=now() + TTL,
+        )
+    )
+    audit(db, user, action)
+    db.commit()
+    response.set_cookie(
+        COOKIE, token, max_age=TTL, httponly=True, secure=SECURE, samesite="lax"
+    )
+    return profile(user)
+
+
+def throttle(request: Request):
+    key = (request.client.host if request.client else "local", request.url.path)
+    with lock:
+        queue = attempts[key]
+        while queue and queue[0] < now() - 60:
+            queue.popleft()
+        if len(queue) >= 12:
+            raise HTTPException(429, "Too many attempts. Wait one minute.")
+        queue.append(now())
+
+
+@app.get("/api/health")
+def health(db: DB):
+    db.execute(text("SELECT 1"))
+    return {"status": "ok"}
+
+
+@app.get("/api/me")
+def me(user: Actor):
+    return profile(user)
+
+
+@app.post("/api/demo", dependencies=[Depends(throttle)])
+def demo(request: Request, response: Response, db: DB):
+    user = User(username="demo:" + token_urlsafe(16), role="Analyst", demo=True)
+    db.add(user)
+    db.flush()
+    return issue(request, response, db, user, "Demo workspace created")
+
+
+@app.post("/api/register", dependencies=[Depends(throttle)])
+def register(body: Credentials, request: Request, response: Response, db: DB):
+    user = User(
+        username=body.username.lower(),
+        password_hash=hasher.hash(body.password),
+        role="Viewer",
+    )
+    db.add(user)
+    try:
+        db.flush()
+    except IntegrityError:
+        raise HTTPException(409, "Username unavailable.")
+    return issue(request, response, db, user, "Account created")
+
+
+@app.post("/api/login", dependencies=[Depends(throttle)])
+def login(body: Credentials, request: Request, response: Response, db: DB):
+    user = db.scalar(
+        select(User).where(User.username == body.username.lower(), User.demo.is_(False))
+    )
+    try:
+        hasher.verify(user.password_hash if user else dummy, body.password)
+    except VerifyMismatchError:
+        raise HTTPException(401, "Invalid username or password.")
+    if not user:
+        raise HTTPException(401, "Invalid username or password.")
+    return issue(request, response, db, user, "Signed in")
+
+
+@app.post("/api/logout")
+def logout(request: Request, response: Response, user: Actor, db: DB):
+    db.execute(delete(Login).where(Login.digest == digest(request)))
+    audit(db, user, "Signed out")
+    db.commit()
+    response.delete_cookie(COOKIE, secure=SECURE, httponly=True, samesite="lax")
+    return {"ok": True}
+
+
+@app.get("/api/overview")
+def overview(user: Actor, db: DB, minutes: Annotated[int, Query(ge=1, le=60)] = 15):
+    at = now()
+    runs = db.scalars(
+        select(Run).where(Run.user_id == user.id).order_by(Run.id.desc()).limit(100)
+    ).all()
+    events = db.scalars(
+        select(Audit)
+        .where(Audit.user_id == user.id)
+        .order_by(Audit.id.desc())
+        .limit(100)
+    ).all()
+    return dict(**snapshot(at, runs, minutes), runs=runs, events=events)
+
+
+@app.post("/api/runs", status_code=201)
+def start(body: Scenario, user: Operator, db: DB):
+    if db.scalar(
+        select(Run)
+        .where(Run.user_id == user.id, Run.stopped.is_(None))
+        .with_for_update()
+    ):
+        raise HTTPException(409, "Stop the active simulation first.")
+    at = now()
+    run = Run(
+        user_id=user.id,
+        **body.model_dump(),
+        started=at,
+        evidence=sample(body.service, at, body.scenario),
+    )
+    db.add(run)
+    db.flush()
+    audit(db, user, f"Started #{run.id} · {body.scenario} · {body.service}")
+    db.commit()
+    return run
+
+
+@app.post("/api/runs/{run_id}/stop")
+def stop(run_id: int, user: Operator, db: DB):
+    run = db.scalar(
+        select(Run).where(Run.id == run_id, Run.user_id == user.id).with_for_update()
+    )
+    if not run:
+        raise HTTPException(404, "Simulation not found.")
+    if run.stopped is None:
+        run.stopped = now()
+        run.recovery = sample(run.service, run.stopped)
+        audit(db, user, f"Stopped #{run.id} · {run.service} · {run.recovery['status']}")
+        db.commit()
+    return run
+
+
+if (ROOT / "frontend/dist").is_dir():
+    app.mount("/", StaticFiles(directory=ROOT / "frontend/dist", html=True))
