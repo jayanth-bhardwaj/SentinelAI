@@ -495,3 +495,113 @@
     width: 16px;
   }
 }
+.search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex: 1;
+  min-width: 0;
+}
+.search-field input {
+  min-width: 0;
+}
+#setup-options {
+  position: absolute;
+  left: -12px;
+  right: -5px;
+  top: calc(100% + 16px);
+  z-index: 8;
+  background: #121e2e;
+  border: 1px solid #34465a;
+  box-shadow: 0 16px 40px #03091199;
+  border-radius: 13px;
+  padding: 6px;
+}
+#setup-options [role="option"] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-radius: 8px;
+  padding: 13px 12px;
+  color: #dae6f4;
+  font-size: 14px;
+  cursor: pointer;
+}
+#setup-options [role="option"]:hover,
+#setup-options [aria-selected="true"] {
+  background: #223548;
+}
+#setup-options svg {
+  flex: none;
+  color: #8da3ba;
+}
+#setup-options svg:last-child {
+  margin-left: auto;
+}
+#setup-options strong {
+  color: var(--accent);
+}
+@media (max-width: 680px) {
+  .search-field {
+    flex-basis: 100%;
+  }
+  #setup-options {
+    top: calc(100% + 4px);
+  }
+}
+.professional label.permission {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  line-height: 1.45;
+}
+.professional label.permission input {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.website-fields {
+  margin: 18px 0;
+}
+.website-panel .between,
+.monitor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.website-panel h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+}
+.website-panel h2 svg {
+  color: var(--accent);
+}
+.website-panel .target {
+  font-family: monospace;
+  color: #c0d6eb;
+}
+.website-panel small {
+  color: var(--dim);
+}
+.check-details {
+  border-block: 1px solid var(--line);
+  padding-block: 18px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 18px;
+  color: #acbfd3;
+  font-size: 13px;
+}
+.check-details strong {
+  display: block;
+  color: #eef6ff;
+  font-size: 19px;
+  font-weight: 560;
+  margin-top: 7px;
+}

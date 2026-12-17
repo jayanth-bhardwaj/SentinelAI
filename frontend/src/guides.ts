@@ -2,8 +2,8 @@ export const guides = {
   api: {
     title: "Website or API",
     show: "Reachability, HTTP failures and response times",
-    need: "Use a health endpoint you control. Run the collector on a trusted machine, or send HTTP status and latency from your server.",
-    next: "Use the HTTP check below. Set SENTINEL_TARGET to your health endpoint.",
+    need: "Enter a public HTTPS address for automatic checks every minute. For private services, leave it blank and connect a collector.",
+    next: "For checks from your own network, set SENTINEL_TARGET to your health endpoint.",
   },
   server: {
     title: "Server or container",
@@ -39,4 +39,6 @@ export type Project = {
   metric_name: string;
   created_at: number;
   key_active: boolean;
+  website: string | null;
+  next_check: number | null;
 };

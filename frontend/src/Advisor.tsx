@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { ArrowRight, Compass } from "lucide-react";
+import { ArrowRight, Compass, Search, ArrowUpLeft } from "lucide-react";
 import { guides, type Kind } from "./guides";
 
-// Deterministic suggestions. This input is never saved or used as a URL.
+// Deterministic suggestions. Typing stays local. Only explicit setup can initiate a check.
 const matches: Record<Kind, RegExp> = {
   api: /\b(apis?|website|site|web|app|application|frontend|backend|http|endpoint|latency|uptime|url|django|react|fastapi|node|flask|wordpress|mobile)\b/i,
   server:
@@ -13,39 +13,210 @@ const matches: Record<Kind, RegExp> = {
   other:
     /\b(csv|excel|spreadsheet|sales|shop|orders?|sheet|revenue|model|ml|queue|count|dataset|reports?|data|finance|analytics|customers?|sensor)\b/i,
 };
-export function Advisor({ start }: { start: (kind: Kind | "file") => void }) {
+type Suggestion = { label: string; kind: Kind | "file"; url?: string };
+const examples: { label: string; kind: Kind }[] = [
+  { label: "Website uptime and response time", kind: "api" },
+  { label: "Web API latency and HTTP errors", kind: "api" },
+  { label: "Server CPU and memory usage", kind: "server" },
+  { label: "Application logs and exceptions", kind: "logs" },
+  { label: "GitHub Actions builds and deployments", kind: "delivery" },
+  { label: "AWS EC2 CPU and memory", kind: "server" },
+  { label: "CSV sales and order trends", kind: "other" },
+  { label: "Docker container resources", kind: "server" },
+  { label: "GitLab CI pipeline failures", kind: "delivery" },
+  { label: "Authentication errors in JSON logs", kind: "logs" },
+  { label: "Custom data from a spreadsheet", kind: "other" },
+  { label: "Linux server resource usage", kind: "server" },
+  { label: "Kubernetes pod CPU and memory", kind: "server" },
+  { label: "Python API response time", kind: "api" },
+  { label: "WordPress site availability", kind: "api" },
+  { label: "Windows server CPU and RAM", kind: "server" },
+  { label: "Excel data exported to CSV", kind: "other" },
+];
+function suggestions(query: string, kinds: Kind[]): Suggestion[] {
+  if (!query) return [];
+  if (/^(?:https?:\/\/)?(?:www\.)?(?:github|gitlab)\.com\/[^ ]+$/i.test(query))
+    return [
+      { label: "Monitor repository builds and deployments", kind: "delivery" },
+    ];
+  if (
+    !query.includes("/") &&
+    /\.(csv|tsv|xlsx?|log|jsonl?|ndjson|txt)$/i.test(query)
+  )
+    return [{ label: "Inspect a data or log file", kind: "file" }];
+  if (
+    /^(?:https?:\/\/|(?:[\w-]+\.)+[a-z]{2,}(?:\/|$))/i.test(query) &&
+    !/\s/.test(query)
+  )
+    return [{ label: "Set up website monitoring", kind: "api", url: query }];
+  const terms = query
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(
+      (t) =>
+        t &&
+        (query.length === 1 || !/^(a|i|to|the|for|and|my|on|is|with)$/.test(t)),
+    );
+  const ranked = examples
+    .map((item) => {
+      const label = item.label.toLowerCase();
+      const score =
+        (label.startsWith(query.toLowerCase()) ? 10 : 0) +
+        terms.reduce(
+          (n, t) => n + (label.split(" ").some((w) => w.startsWith(t)) ? 2 : 0),
+          0,
+        ) +
+        Number(kinds.includes(item.kind));
+      return { item, score };
+    })
+    .filter((r) => r.score > 0)
+    .sort((a, b) => b.score - a.score);
+  return ranked.length
+    ? ranked.slice(0, 5).map((r) => r.item)
+    : [{ label: "Explore custom data and measurements", kind: "other" }];
+}
+
+export function Advisor({
+  start,
+}: {
+  start: (kind: Kind | "file", url?: string) => void;
+}) {
   const [text, type] = useState(""),
-    [requested, show] = useState(false);
-  const chosen = (Object.keys(matches) as Kind[]).filter((k) =>
-    matches[k].test(text.replace(/https?:\/\//gi, "")),
+    [requested, show] = useState(false),
+    [focused, focus] = useState(false),
+    [index, highlight] = useState(-1),
+    [choice, choose] = useState<Kind>();
+  const query = text.trim();
+  const matchesInput = (Object.keys(matches) as Kind[]).filter((k) =>
+    matches[k].test(query.replace(/https?:\/\//gi, "")),
   );
+  const options = suggestions(query, matchesInput);
+  const url = options[0]?.url;
+  const chosen: Kind[] = url
+    ? ["api"]
+    : choice
+      ? [choice]
+      : options.length === 1 && options[0].kind === "delivery"
+        ? ["delivery"]
+        : matchesInput.length
+          ? matchesInput
+          : ["other"];
   const file =
     /\b(files?|report|json|jsonl|csv|spreadsheet|excel|logs?|dataset)\b/i.test(
       text,
     );
-  if (!chosen.length)
-    chosen.push(/^https?:\/\//i.test(text.trim()) ? "api" : "other");
+  const open = focused && options.length > 0;
+  function dismiss() {
+    focus(false);
+    highlight(-1);
+  }
+  function select(item?: Suggestion) {
+    dismiss();
+    if (!item && options.length === 1 && options[0].kind === "file") {
+      start("file");
+      return;
+    }
+    if (item?.kind === "file") {
+      start("file");
+      return;
+    }
+    if (item?.url) {
+      start("api", item.url);
+      return;
+    }
+    if (item) {
+      type(item.label);
+      choose(item.kind);
+    }
+    show(true);
+  }
   return (
     <div className="advisor">
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (text.trim()) show(true);
+          if (query) select(open ? options[index] : undefined);
         }}
       >
-        <Compass size={19} />
-        <input
-          aria-label="Describe your work"
-          autoComplete="off"
-          maxLength={260}
-          placeholder="Describe your work, e.g. a Python API on AWS with GitHub Actions"
-          value={text}
-          onChange={(e) => {
-            type(e.target.value);
-            show(false);
-          }}
-        />
-        <button type="submit" disabled={!text.trim()} className="primary">
+        <div className="search-field">
+          <Compass size={19} />
+          <input
+            aria-label="Describe your work"
+            autoComplete="off"
+            maxLength={512}
+            role="combobox"
+            aria-autocomplete="list"
+            aria-controls="setup-options"
+            aria-expanded={open}
+            aria-activedescendant={
+              open && index >= 0 ? "setup-" + index : undefined
+            }
+            placeholder="Describe your work or enter a website"
+            value={text}
+            onChange={(e) => {
+              type(e.target.value);
+              choose(undefined);
+              show(false);
+              focus(true);
+              highlight(-1);
+            }}
+            onFocus={() => focus(true)}
+            onClick={() => focus(true)}
+            onBlur={dismiss}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") dismiss();
+              if (
+                options.length &&
+                (e.key === "ArrowDown" || e.key === "ArrowUp")
+              ) {
+                e.preventDefault();
+                focus(true);
+                const next =
+                  e.key === "ArrowDown"
+                    ? (index + 1) % options.length
+                    : index <= 0
+                      ? options.length - 1
+                      : index - 1;
+                highlight(next);
+              }
+            }}
+          />
+          <div
+            role="listbox"
+            aria-label="Monitoring suggestions"
+            id="setup-options"
+            hidden={!open}
+          >
+            {options.map((o, i) => {
+              const at = o.label.toLowerCase().indexOf(query.toLowerCase());
+              return (
+                <div
+                  key={o.label}
+                  id={"setup-" + i}
+                  role="option"
+                  aria-selected={i === index}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => select(o)}
+                >
+                  <Search size={16} />
+                  <span>
+                    {at < 0 ? (
+                      o.label
+                    ) : (
+                      <>
+                        {o.label.slice(0, at)}
+                        <strong>{o.label.slice(at, at + query.length)}</strong>
+                        {o.label.slice(at + query.length)}
+                      </>
+                    )}
+                  </span>
+                  <ArrowUpLeft size={15} />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        <button type="submit" disabled={!query} className="primary">
           Suggest setup <ArrowRight size={15} />
         </button>
       </form>
@@ -60,7 +231,7 @@ export function Advisor({ start }: { start: (kind: Kind | "file") => void }) {
             <section key={k}>
               <div className="between">
                 <h3>{guides[k].title}</h3>
-                <button className="link" onClick={() => start(k)}>
+                <button className="link" onClick={() => start(k, url)}>
                   Set up <ArrowRight size={14} />
                 </button>
               </div>

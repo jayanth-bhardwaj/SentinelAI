@@ -1,4 +1,4 @@
-"""User-owned projects. Never fetch a URL or store raw files, log text or source code."""
+"""User-owned projects. Never store raw files, log text or source code."""
 
 import json
 import time
@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
+from . import websites
 from .database import Audit, Observation, Project
 
 
@@ -42,7 +43,23 @@ class Batch(Payload):
     records: list[Reading] = Field(min_length=1, max_length=1000)
 
 
+class Website(Payload):
+    url: str = Field(min_length=1, max_length=512)
+    authorized: bool
+
+    def verify(self):
+        if not self.authorized:
+            raise HTTPException(422, "Confirm your permission to monitor this site.")
+        return websites.verify(self.url)
+
+
+class Monitor(Payload):
+    action: Literal["connect", "pause", "resume", "check"]
+    website: Website | None = None
+
+
 class NewProject(Payload):
+    website: Website | None = None
     name: str = Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1F]+$")
     description: str = Field(default="", max_length=400)
     kind: Literal["api", "server", "delivery", "logs", "other"]
@@ -76,6 +93,8 @@ def describe(p):
         "description": p.description,
         "metric_name": p.metric_name,
         "key_active": p.key_digest is not None,
+        "website": p.website,
+        "next_check": p.next_check,
         "created_at": p.created_at,
     }
 
@@ -168,21 +187,66 @@ def save_readings(db, p, rows, origin):
         if origin == "file":
             record(db, p, f"Imported {len(pending)} readings")
         db.flush()
-        # Bound storage per project. The overview presents the last 1,000 arrivals.
-        cutoff = db.scalar(
-            select(Observation.id)
-            .filter_by(project_id=p.id)
-            .order_by(Observation.id.desc())
-            .offset(9999)
-            .limit(1)
-        )
-        if cutoff:
-            db.execute(
-                delete(Observation).where(
-                    Observation.project_id == p.id, Observation.id < cutoff
-                )
-            )
+        trim(db, p.id)
     return {"accepted": len(pending), "duplicates": len(rows) - len(pending)}
+
+
+def trim(db, pid):
+    # Bound storage per project. The overview presents the last 1,000 arrivals.
+    cutoff = db.scalar(
+        select(Observation.id)
+        .filter_by(project_id=pid)
+        .order_by(Observation.id.desc())
+        .offset(9999)
+        .limit(1)
+    )
+    if cutoff:
+        db.execute(
+            delete(Observation).where(
+                Observation.project_id == pid, Observation.id < cutoff
+            )
+        )
+
+
+def connect(db, p, verified):
+    p.website, metrics = verified
+    at = int(time.time())
+    p.next_check = at + websites.PERIOD
+    websites.store_check(db, p, metrics, at)
+    record(db, p, "Enabled website monitoring")
+
+
+def monitor(db, user, pid, body):
+    p = owned(db, user, pid, True)
+    if p.kind != "api":
+        raise HTTPException(422, "Choose a Website or API project.")
+    if body.action == "connect":
+        if not body.website or p.website:
+            raise HTTPException(409, "Use an unconnected project and supply a website.")
+        db.commit()  # Release the row lock while verifying the endpoint.
+        verified = body.website.verify()
+        db.expire_all()
+        p = owned(db, user, pid, True)
+        if p.website:
+            raise HTTPException(409, "This project is already connected.")
+        connect(db, p, verified)
+    else:
+        if not p.website or body.website:
+            raise HTTPException(422, "Choose an existing website monitor.")
+        if body.action == "pause":
+            p.next_check = None
+        elif body.action == "resume" and p.next_check is None:
+            p.next_check = int(time.time()) + websites.PERIOD
+        elif body.action == "check" and p.next_check is not None:
+            now = int(time.time())
+            if p.next_check > now + websites.PERIOD - 15:
+                raise HTTPException(429, "Wait 15 seconds between checks.")
+            p.next_check = now
+        else:
+            raise HTTPException(409, "Refresh the project and try again.")
+        record(db, p, "Website monitoring · " + body.action)
+    db.commit()
+    return describe(p)
 
 
 def create(db, user, body):
@@ -192,10 +256,13 @@ def create(db, user, body):
         >= 50
     ):
         raise HTTPException(409, "This workspace already has 50 projects.")
+    if body.website and (body.kind != "api" or body.records):
+        raise HTTPException(422, "Use a Website or API project without a file.")
+    verified = body.website.verify() if body.website else None
     p = Project(
         owner_id=user.id,
         created_at=int(time.time()),
-        **body.model_dump(exclude={"records"}),
+        **body.model_dump(exclude={"records", "website"}),
     )
     db.add(p)
     try:
@@ -203,6 +270,8 @@ def create(db, user, body):
     except IntegrityError:
         raise HTTPException(409, "Choose a different project name.") from None
     record(db, p, "Created")
+    if verified:
+        connect(db, p, verified)
     if body.records:
         save_readings(db, p, body.records, "file")
     db.commit()

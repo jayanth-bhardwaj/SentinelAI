@@ -1,6 +1,6 @@
 # Connect your own work
 
-Sign in with a registered account. Each project belongs to one account. Use **Suggest setup** for keyword-based recommendations. The description in that box stays in the browser. The suggestions do not access a website, source repository, or cloud account.
+Sign in with a registered account. Each project belongs to one account. Type part of a task, such as `web`, `cpu` or `git`. Click a suggestion or use the arrow keys and Enter. Escape dismisses the list. Use **Suggest setup** for a plan covering multiple topics. The description in that box stays in the browser. The suggestions do not access a website, source repository, or cloud account.
 
 | Work | What you can see | What to supply |
 |---|---|---|
@@ -11,6 +11,18 @@ Sign in with a registered account. Each project belongs to one account. Use **Su
 | Other work | A custom numeric metric, summary and history | A numeric field, the unit and ideally the time of observation |
 
 A single probe measures its own request. Fleet-wide throughput or historical availability cannot be inferred from that result. Container readings from psutil may reflect the host. Prefer container-specific metrics for precise resource limits.
+
+## Automatic website checks
+
+Enter your domain or a full public HTTPS address in Projects and select **Set up website monitoring**. For an existing Website or API project, open **Connect**. Use a read-only page you have permission to monitor. The address is saved in the project. Keep secrets out of the hostname and path. Only standard HTTPS on port 443 is supported, without IP literals, credentials, query strings or fragments.
+
+Confirm permission and choose **Verify and create project** or **Verify and connect**. The server verifies DNS, public addressing, TLS and an HTTP response. A connection failure leaves setup open for correction. An HTTP error is a real observation and appears on the dashboard. The permission checkbox is a user declaration. It does not establish domain ownership.
+
+The server sends a GET about once a minute while running, even with the tab closed. The private cloud preview sleeps during inactivity. Missed samples are not filled in. Use an always-on installation for continuous checks. Pause, resume or request an earlier check from **Overview**. To change the address, pause the old project and create a new one so their histories stay separate.
+
+Response time includes DNS, connection setup, network proxy overhead and response headers. It excludes page rendering. Checks discard the body and never follow redirects. The website panel shows the fraction of visible website checks with a 2xx response, including failures in the denominator. Other cards include all project sources. A website check cannot reveal host CPU, memory, private logs or other users’ experience.
+
+When upgrading an existing installation, run `python -m alembic upgrade head` before starting the API. Keep FastAPI lifespan enabled. Direct connections use an address validated on each check. If HTTPS_PROXY is set, use only a trusted HTTP CONNECT proxy that enforces public destinations on resolution and adds no credentials. Restrict outbound access at the network boundary as well. Each API process limits website setup and controls to 12 requests per account per minute.
 
 ## File import
 

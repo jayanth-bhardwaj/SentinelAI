@@ -94,6 +94,8 @@ class Project(Base):
     kind: Mapped[str] = mapped_column(String(20))
     metric_name: Mapped[str] = mapped_column(String(48))
     key_digest: Mapped[str | None] = mapped_column(String(64), unique=True)
+    website: Mapped[str | None] = mapped_column(String(512))
+    next_check: Mapped[int | None] = mapped_column(BigInteger, index=True)
 
 
 class Observation(Base):

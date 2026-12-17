@@ -349,3 +349,121 @@ def test_deleted_readings_cannot_follow_reused_id(engine):
         ).status_code
         == 401
     )
+
+
+def test_website_policy(engine, monkeypatch):
+    from backend import websites
+
+    a = member()
+
+    def submit(url, authorized=True):
+        return a.post(
+            "/api/projects",
+            json={
+                "name": "Public site",
+                "kind": "api",
+                "website": {"url": url, "authorized": authorized},
+            },
+        )
+
+    def no_io(*args, **kwargs):
+        pytest.fail("unexpected connection")
+
+    monkeypatch.setattr(websites.socket, "getaddrinfo", no_io)
+    assert submit("example.com", False).status_code == 422
+    for url in [
+        "localhost",
+        "127.0.0.1",
+        "http://example.org",
+        "https://example.org:8000",
+        "https://name@example.org/",
+        "https://example.org/?key=secret",
+        "example.org/#anchor",
+        "https://example.org//path",
+    ]:
+        assert submit(url).status_code == 422
+    assert not a.post("/api/workspace", json={}).json()["projects"]
+
+
+def test_nonpublic_dns(monkeypatch):
+    from backend import websites
+
+    for address in ["10.0.0.1", "::1", "169.254.169.254", "fc00::1", "127.0.0.1"]:
+        monkeypatch.setattr(
+            websites.socket,
+            "getaddrinfo",
+            lambda *args, addr=address, **kwargs: [
+                (0, 0, 0, "", ("8.8.8.8", 443)),
+                (0, 0, 0, "", (addr, 443)),
+            ],
+        )
+        assert websites.measure("https://example.com/")["reason"] == "address"
+
+
+def test_website_lifecycle(engine, monkeypatch):
+    from backend import websites
+    from backend.database import Project
+
+    a, b = member(), member()
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if len(calls) > 1:
+            raise TimeoutError
+        return 200
+
+    monkeypatch.setattr(websites, "fetch_status", fetch)
+    target = {"url": "EXAMPLE.COM/health", "authorized": True}
+    data = {"name": "Main", "kind": "api", "website": target}
+    r = a.post("/api/projects", json=data)
+    assert r.status_code == 201
+    p = r.json()
+    assert calls == [p["website"]] == ["https://example.com/health"]
+    path = f"/api/projects/{p['id']}"
+
+    def control(action):
+        return a.post(path + "/monitor", json={"action": action})
+
+    latest = a.get(path).json()["readings"][0]
+    assert latest["origin"] == "website" and latest["status"] == 200
+    assert latest["latency_ms"] >= 0 and p["next_check"] == latest["received"] + 60
+    assert b.post(path + "/monitor", json={"action": "pause"}).status_code == 404
+    assert control("check").status_code == 429
+    assert not websites.record_due(engine)
+    with Session(engine) as db:
+        db.get(Project, p["id"]).next_check = 0
+        db.commit()
+    assert control("check").is_success
+    assert websites.record_due(engine)
+    assert not websites.record_due(engine)
+    rows = a.get(path).json()["readings"]
+    assert len(rows) == 2 and rows[0]["reason"] == "timeout"
+    assert control("pause").json()["next_check"] is None
+    assert not websites.record_due(engine)
+    assert control("resume").json()["next_check"]
+    assert a.delete(path).is_success
+    assert not websites.record_due(engine)
+    assert len(calls) == 2
+
+
+def test_website_connect_existing(engine, monkeypatch):
+    from backend import websites
+
+    a = member()
+    data = {"name": "Monitor", "kind": "api"}
+    target = {"url": "example.org", "authorized": True}
+    monkeypatch.setattr(
+        websites, "measure", lambda url: {"level": "error", "reason": "tls"}
+    )
+    assert a.post("/api/projects", json={**data, "website": target}).status_code == 422
+    p = a.post("/api/projects", json=data).json()
+    path = f"/api/projects/{p['id']}"
+    cmd = {"action": "connect", "website": target}
+    assert a.post(path + "/monitor", json=cmd).status_code == 422
+    assert a.get(path).json()["project"]["website"] is None
+    monkeypatch.undo()
+    monkeypatch.setattr(websites, "fetch_status", lambda url: 503)
+    assert a.post(path + "/monitor", json=cmd).is_success
+    assert a.get(path).json()["readings"][0]["status"] == 503
+    assert a.post(path + "/monitor", json=cmd).status_code == 409

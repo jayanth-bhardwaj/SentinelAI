@@ -3,11 +3,11 @@ Intelligent Cloud Operations & Security Platform
 
 ## Monitor your own work
 
-Create an account and describe the work you want to monitor. SentinelAI suggests suitable measurements, inspects supported files locally and explains how to supply missing data. Save approved readings to a private project, review measurements and errors, or connect a reporting service using a project-specific ingest key.
+Create an account and type a task to see suggestions as you go. Enter an authorized public HTTPS address to verify it, record the first check and open a dashboard that updates automatically. SentinelAI suggests suitable measurements, inspects supported files locally and explains how to supply missing data. Save approved readings to a private project, review measurements and errors, or connect a reporting service using a project-specific ingest key.
 
 [Monitoring guide and API contract](docs/monitoring.md)
 
-**Inspect a file** works in the private preview. Continuous reporting requires a reachable installation. **Explore demo workspace** opens a separate synthetic lab. Demo data cannot enter a registered project.
+Website checks run every minute while the server is awake. The private preview can sleep. File imports also work in the preview. External agents require a reachable installation. **Explore demo workspace** opens a separate synthetic lab. Demo data cannot enter a registered project.
 
 ## Run on a development machine
 

@@ -17,11 +17,11 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import projects
+from . import projects, websites
 from .database import ROOT, Audit, Login, Run, User, sessions
 from .simulator import Scenario, sample, snapshot
 
-app = FastAPI(title="SentinelAI", version="0.1.0")
+app = FastAPI(title="SentinelAI", version="0.1.0", lifespan=websites.lifespan)
 DB = Annotated[Session, Depends(sessions)]
 SECURE = os.getenv("COOKIE_SECURE", "true").lower() == "true"
 COOKIE = "__Host-sentinel" if SECURE else "sentinel"
@@ -177,6 +177,10 @@ def issue(request, response, db, user, action):
 
 def throttle(request: Request):
     key = (request.client.host if request.client else "local", request.url.path)
+    limit_attempts(key)
+
+
+def limit_attempts(key):
     with lock:
         queue = attempts[key]
         while queue and queue[0] < now() - 60:
@@ -324,7 +328,15 @@ def stop(run_id: int, user: Operator, db: DB):
 
 @app.post("/api/projects", status_code=201)
 def create_project(body: projects.NewProject, user: Actor, db: DB):
+    if body.website:
+        limit_attempts(("website", user.id))
     return projects.create(db, user, body)
+
+
+@app.post("/api/projects/{pid}/monitor")
+def monitor_project(pid: int, body: projects.Monitor, user: Actor, db: DB):
+    limit_attempts(("website", user.id))
+    return projects.monitor(db, user, pid, body)
 
 
 @app.get("/api/projects/{pid}")

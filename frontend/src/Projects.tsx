@@ -1,3 +1,10 @@
+import {
+  WebsitePanel,
+  WebsiteFields,
+  failure,
+  type Website,
+  type MonitorAction,
+} from "./Website";
 import { Advisor } from "./Advisor";
 import {
   useEffect,
@@ -62,6 +69,7 @@ type Entry = Reading & {
   id: number;
   received: number;
   origin: string;
+  reason?: string;
   timestamp?: number;
 };
 type History = { project: Project; readings: Entry[]; now: number };
@@ -108,7 +116,9 @@ function Importer({
   busy,
   error,
   initial,
+  initialUrl,
 }: {
+  initialUrl: string;
   project?: Project;
   onSave: (
     name: string,
@@ -116,6 +126,7 @@ function Importer({
     description: string,
     metric_name: string,
     records: Reading[],
+    website?: Website,
   ) => void;
   close: () => void;
   busy: boolean;
@@ -129,7 +140,19 @@ function Importer({
     );
   const [name, title] = useState(""),
     [label, metric] = useState(project?.metric_name || "Value");
+  const [site, editSite] = useState<Website>({
+    url: initialUrl,
+    authorized: false,
+  });
   const fileMode = !!project || initial === "file";
+  const direct = kind === "api" && !fileMode && !!site.url.trim();
+  const suggestedName = direct
+    ? site.url
+        .trim()
+        .replace(/^https?:\/\//i, "")
+        .split(/[/?#@]/)[0]
+        .slice(0, 80)
+    : "";
   const { records, invalid } = scan
     ? projectRows(scan)
     : { records: [], invalid: 0 };
@@ -161,11 +184,12 @@ function Importer({
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     onSave(
-      name.trim(),
+      name.trim() || suggestedName,
       kind,
       String(new FormData(event.currentTarget).get("description") || ""),
       label.trim() || "Value",
       records,
+      direct ? site : undefined,
     );
   }
   const details = guides[kind];
@@ -317,16 +341,23 @@ function Importer({
             <h3>Available insights</h3>
             <p>{details.show}</p>
             <h3>What you need</h3>
-            <p>{details.need}</p>
+            <p>
+              {fileMode && kind === "api"
+                ? "Map HTTP status and response time from your export. You can add a website later in Connect."
+                : details.need}
+            </p>
+            {kind === "api" && !fileMode && (
+              <WebsiteFields value={site} onChange={editSite} />
+            )}
             <label>
               Project name
               <input
                 autoFocus={!fileMode}
-                required
+                required={!suggestedName}
                 maxLength={80}
                 value={name}
                 onChange={(e) => title(e.target.value)}
-                placeholder="e.g. Checkout service"
+                placeholder={suggestedName || "e.g. Checkout service"}
               />
             </label>
             {(kind === "other" || scan?.mapping.value) && (
@@ -359,17 +390,22 @@ function Importer({
             className="primary"
             disabled={
               busy ||
-              (!project && !name.trim()) ||
+              (!project && !name.trim() && !suggestedName) ||
+              (direct && !site.authorized) ||
               (fileMode && !records.length)
             }
           >
             {busy
-              ? "Saving…"
+              ? direct
+                ? "Verifying…"
+                : "Saving…"
               : project
                 ? "Import readings"
                 : scan
                   ? "Create and import"
-                  : "Create project"}
+                  : direct
+                    ? "Verify and create project"
+                    : "Create project"}
             <ArrowRight size={16} />
           </button>
         </div>
@@ -403,8 +439,16 @@ function Readings({ rows, p }: { rows: Entry[]; p: Project }) {
             {list.map((r) => (
               <tr key={r.id}>
                 <td>{r.timestamp != null ? stamp(r.timestamp) : "Undated"}</td>
-                <td>{r.origin === "api" ? "API" : "Import"}</td>
-                <td className={isError(r) ? "bad" : ""}>{names(r, p)}</td>
+                <td>
+                  {r.origin === "api"
+                    ? "API"
+                    : r.origin === "website"
+                      ? "Website"
+                      : "Import"}
+                </td>
+                <td className={isError(r) ? "bad" : ""}>
+                  {r.reason ? failure(r.reason) : names(r, p)}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -519,7 +563,11 @@ function Metrics({ rows, project: p }: { rows: Entry[]; project: Project }) {
             </>
           ) : (
             <p>
-              Include two different timestamps with {name(key)} to plot a trend.
+              {p.website && key === "latency_ms"
+                ? "The chart will appear after two timed responses."
+                : "Include two different timestamps with " +
+                  name(key) +
+                  " to plot a trend."}
             </p>
           )}
         </article>
@@ -671,6 +719,7 @@ export function Projects({
     [current, select] = useState<Project>(),
     [history, read] = useState<History>(),
     [view, change] = useState<View>("Overview");
+  const [initialUrl, prefill] = useState("");
   const [setup, configure] = useState<Kind | "file" | null>(null),
     [audit, log] = useState(false),
     [menu, expand] = useState(false);
@@ -703,7 +752,8 @@ export function Projects({
     change(next);
     window.scrollTo(0, 0);
   }
-  function start(kind: Kind | "file") {
+  function start(kind: Kind | "file", url = "") {
+    prefill(url);
     clear();
     configure(kind);
     window.scrollTo(0, 0);
@@ -760,6 +810,7 @@ export function Projects({
     description: string,
     metric_name: string,
     records: Reading[],
+    website?: Website,
   ) {
     run(async () => {
       if (current) {
@@ -777,10 +828,11 @@ export function Projects({
           kind,
           description,
           metric_name,
+          website,
           records,
         });
         setSpace((s) => ({ ...s, projects: [created, ...s.projects] }));
-        go(created, records.length ? "Overview" : "Connect");
+        go(created, records.length || created.website ? "Overview" : "Connect");
       }
     });
   }
@@ -806,17 +858,53 @@ export function Projects({
       await refresh();
     });
   }
+  const checks = rows.filter((r) => r.origin === "website");
+  const panel =
+    p?.kind === "api" && history ? (
+      <WebsitePanel
+        project={p}
+        checks={checks}
+        now={history.now}
+        busy={busy}
+        canWrite={canWrite}
+        onAction={(action: MonitorAction, website?: Website) =>
+          run(async () => {
+            const result = await api<Project>("projects/" + p.id + "/monitor", {
+              action,
+              website,
+            });
+            if (action === "connect") {
+              go(result);
+              return;
+            }
+            await refresh();
+          })
+        }
+      />
+    ) : null;
   const lastPush = rows.find((r) => r.origin === "api");
   const age = lastPush && history ? history.now - lastPush.received : undefined;
   const status = stale
     ? "Disconnected"
-    : age != null
-      ? age > 300
-        ? "Reporting stale"
-        : "Receiving data"
-      : rows.length
-        ? "Imported data"
-        : "Awaiting data";
+    : p?.website
+      ? p.next_check === null
+        ? "Paused"
+        : !history
+          ? "Loading"
+          : !checks.length
+            ? "Awaiting check"
+            : history.now - checks[0].received > 125
+              ? "Reporting stale"
+              : isError(checks[0])
+                ? "Check failed"
+                : "Monitoring"
+      : age != null
+        ? age > 300
+          ? "Reporting stale"
+          : "Receiving data"
+        : rows.length
+          ? "Imported data"
+          : "Awaiting data";
   const heading = setup
     ? "Setup"
     : audit
@@ -915,7 +1003,14 @@ export function Projects({
           <div className="flex">
             {p && !setup && (
               <span
-                className={stale || status === "Reporting stale" ? "stale" : ""}
+                className={
+                  stale ||
+                  status === "Check failed" ||
+                  status === "Paused" ||
+                  status === "Reporting stale"
+                    ? "stale"
+                    : ""
+                }
               >
                 {status}
               </span>
@@ -942,6 +1037,7 @@ export function Projects({
           {setup ? (
             <Importer
               initial={setup}
+              initialUrl={initialUrl}
               busy={busy}
               error={error}
               onSave={save}
@@ -989,7 +1085,7 @@ export function Projects({
                         <Icon />
                         <span>
                           {pr.name}
-                          <small>{guides[pr.kind].title}</small>
+                          <small>{pr.website || guides[pr.kind].title}</small>
                         </span>
                         <ChevronRight size={16} />
                       </button>
@@ -1080,6 +1176,8 @@ export function Projects({
                   </button>
                 ))}
               </div>
+              {(view === "Connect" || (view === "Overview" && p.website)) &&
+                panel}
               {view === "Overview" && (
                 <>
                   {!history ? (
@@ -1099,62 +1197,66 @@ export function Projects({
                   ) : (
                     <>
                       <p className="meta">
-                        Latest {rows.length} readings · Last received{" "}
-                        {stamp(rows[0].received)}
+                        {rows.length === 1
+                          ? "1 reading"
+                          : "Latest " + rows.length + " readings"}{" "}
+                        · Last received {stamp(rows[0].received)}
                         {lastPush
                           ? " · Last API report " + stamp(lastPush.received)
                           : ""}
                       </p>
                       <Metrics rows={rows} project={p} />
-                      <article className="card pad">
-                        <div className="between">
-                          <h2>What you can monitor next</h2>
-                          <button
-                            className="link"
-                            onClick={() => change("Connect")}
-                          >
-                            Connect <ArrowRight size={14} />
-                          </button>
-                        </div>
-                        {!lastPush && (
-                          <p>
-                            Imports are snapshots. Configure the ingest API for
-                            continuous reporting.
-                          </p>
-                        )}
-                        {!rows.some((r) => r.timestamp != null) && (
-                          <p>
-                            Add a timestamp to see how your measurements change
-                            over time.
-                          </p>
-                        )}
-                        {!rows.some(hasResult) && (
-                          <p>
-                            Add an HTTP status or event level to identify failed
-                            checks.
-                          </p>
-                        )}
-                        {p.kind === "api" &&
-                          !rows.some((r) => r.latency_ms != null) && (
-                            <p>Include latency_ms to track response times.</p>
-                          )}
-                        {p.kind === "server" &&
-                          !rows.some(
-                            (r) => r.cpu_pct != null && r.memory_pct != null,
-                          ) && (
+                      {!p.website && (
+                        <article className="card pad">
+                          <div className="between">
+                            <h2>What you can monitor next</h2>
+                            <button
+                              className="link"
+                              onClick={() => change("Connect")}
+                            >
+                              Connect <ArrowRight size={14} />
+                            </button>
+                          </div>
+                          {!lastPush && (
                             <p>
-                              Report both cpu_pct and memory_pct to compare
-                              resource pressure.
+                              Imports are snapshots. Configure the ingest API
+                              for continuous reporting.
                             </p>
                           )}
-                        {lastPush && (
-                          <p>
-                            Compare the times in Readings with your expected
-                            reporting interval. Five minutes without an API
-                            report is marked stale.
-                          </p>
-                        )}
-                      </article>
+                          {!rows.some((r) => r.timestamp != null) && (
+                            <p>
+                              Add a timestamp to see how your measurements
+                              change over time.
+                            </p>
+                          )}
+                          {!rows.some(hasResult) && (
+                            <p>
+                              Add an HTTP status or event level to identify
+                              failed checks.
+                            </p>
+                          )}
+                          {p.kind === "api" &&
+                            !rows.some((r) => r.latency_ms != null) && (
+                              <p>Include latency_ms to track response times.</p>
+                            )}
+                          {p.kind === "server" &&
+                            !rows.some(
+                              (r) => r.cpu_pct != null && r.memory_pct != null,
+                            ) && (
+                              <p>
+                                Report both cpu_pct and memory_pct to compare
+                                resource pressure.
+                              </p>
+                            )}
+                          {lastPush && (
+                            <p>
+                              Compare the times in Readings with your expected
+                              reporting interval. Five minutes without an API
+                              report is marked stale.
+                            </p>
+                          )}
+                        </article>
+                      )}
                       <Readings rows={rows.slice(0, 10)} p={p} />
                     </>
                   )}
@@ -1182,8 +1284,9 @@ export function Projects({
                     1,000.
                   </p>
                   <p>
-                    Deleting the project permanently removes all its readings
-                    and disables the key. The account audit trail is preserved.
+                    Deleting the project stops its checks, permanently removes
+                    all its readings and disables the key. The account audit
+                    trail is preserved.
                   </p>
                   <button
                     disabled={busy || !canWrite}
