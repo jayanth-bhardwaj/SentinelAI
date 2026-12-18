@@ -96,6 +96,11 @@ def check(browser):
     expect(page.locator(".incident-details")).to_contain_text(
         "Recovered after two healthy readings"
     )
+    click("Investigate with Copilot")
+    expect(page.locator(".answer")).to_contain_text("Recovered", timeout=50000)
+    expect(page.locator(".answer")).to_contain_text("750 ms")
+    page.locator(".answer .link").click()
+    expect(page.locator(".incident-state")).to_have_text("Recovered")
     page.set_viewport_size({"width": 390, "height": 844})
     shot("recovered-mobile")
     assert page.evaluate("document.body.scrollWidth<=innerWidth")

@@ -486,6 +486,7 @@ function Details({
 }
 
 export function Incidents({
+  investigate,
   project,
   rules,
   items,
@@ -495,6 +496,7 @@ export function Incidents({
   save,
 }: {
   project: Project;
+  investigate: (id: number) => void;
   rules: Rules;
   items: Incident[];
   initial?: number;
@@ -575,13 +577,20 @@ export function Incidents({
             <ChevronRight size={16} />
           </button>
           {selected === i.id && (
-            <Details
-              item={i}
-              canWrite={canWrite}
-              busy={busy}
-              save={save}
-              project={project}
-            />
+            <>
+              <div className="copilot-link">
+                <button className="link" onClick={() => investigate(i.id)}>
+                  Investigate with Copilot <ChevronRight size={14} />
+                </button>
+              </div>
+              <Details
+                item={i}
+                canWrite={canWrite}
+                busy={busy}
+                save={save}
+                project={project}
+              />
+            </>
           )}
         </article>
       ))}

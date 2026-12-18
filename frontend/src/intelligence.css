@@ -1,0 +1,156 @@
+.intelligence {
+  overflow-wrap: anywhere;
+}
+.intelligence .between,
+.ml-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.intelligence h2 svg,
+.copilot-welcome svg {
+  color: var(--accent);
+}
+.intelligence .series-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(315px, 100%), 1fr));
+  gap: 16px;
+  margin-top: 16px;
+}
+.intelligence .series-grid article {
+  margin: 0;
+}
+.ml-plot {
+  width: 100%;
+  display: block;
+  margin-top: 14px;
+}
+.intelligence b {
+  color: #e3ebf7;
+  font-weight: 560;
+}
+.intelligence small {
+  color: #a8b9ce;
+  line-height: 1.55;
+}
+.model-notes {
+  margin: 23px 0;
+  border-bottom: 1px solid var(--edge);
+  padding-bottom: 20px;
+}
+.model-notes summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+.ml-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 28px;
+  margin: 16px 0;
+  font-size: 12px;
+  color: #a8b9ce;
+}
+.ml-stats b {
+  display: block;
+  font-size: 19px;
+  margin-top: 6px;
+}
+.finding .between span {
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 17px;
+  color: var(--accent);
+  background: #14332f;
+}
+.finding .between .review-unreviewed {
+  color: #ffd396;
+  background: #372a20;
+}
+.ml-actions {
+  margin: 16px 0 0;
+  gap: 12px;
+}
+.ml-actions .outline {
+  font-size: 12px;
+}
+.intelligence select {
+  max-width: 100%;
+  color: #dae7fa;
+}
+.copilot {
+  max-width: 870px;
+}
+.copilot-welcome {
+  text-align: center;
+}
+.copilot-welcome h2 {
+  margin-top: 12px;
+}
+.copilot .question {
+  color: #bfdbfa;
+  margin: 0 0 18px;
+  padding-bottom: 15px;
+  border-bottom: 1px solid var(--edge);
+}
+.copilot form {
+  display: flex;
+  gap: 10px;
+  margin-top: 16px;
+}
+.copilot form input {
+  flex: 1;
+  min-width: 0;
+}
+.copilot .advice {
+  border-left: 2px solid var(--accent);
+  background: #10272c;
+  padding: 14px 17px;
+  margin-top: 16px;
+  border-radius: 6px;
+  color: #7fead0;
+}
+.copilot .advice p {
+  margin-bottom: 0;
+  color: #d0e0e7;
+}
+.copilot .citation {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  background: #0b121c;
+  text-align: left;
+  padding: 13px 15px;
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  margin: 10px 0;
+  font-size: 13px;
+  color: var(--accent);
+}
+.copilot .citation:hover {
+  border-color: var(--accent);
+}
+.copilot .citation small {
+  display: block;
+  margin-top: 5px;
+}
+.copilot .answer > small {
+  display: block;
+  margin-top: 15px;
+}
+.readings .focused-id {
+  font-size: 11px;
+  color: var(--accent);
+}
+.alert-list > .copilot-link {
+  padding: 17px 24px 0;
+}
+@media (max-width: 690px) {
+  .professional .project-tabs {
+    column-gap: 15px;
+    row-gap: 0;
+  }
+  .professional .project-tabs button {
+    font-size: 12px;
+  }
+}

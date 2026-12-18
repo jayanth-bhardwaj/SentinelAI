@@ -1,3 +1,4 @@
+import { Analytics, Copilot, type Prompt } from "./Intelligence";
 import { Connection, ConnectorFields, valid, providerName } from "./Connectors";
 import { Security } from "./Security";
 import {
@@ -97,6 +98,8 @@ type History = {
 const views = [
   "Overview",
   "Incidents",
+  "ML Analytics",
+  "AI Copilot",
   "Readings",
   "Connect",
   "Settings",
@@ -484,7 +487,10 @@ function Readings({ rows, p }: { rows: Entry[]; p: Project }) {
           <tbody>
             {list.map((r) => (
               <tr key={r.id}>
-                <td>{r.timestamp != null ? stamp(r.timestamp) : "Undated"}</td>
+                <td>
+                  {r.timestamp != null ? stamp(r.timestamp) : "Undated"}{" "}
+                  <small className="focused-id">#{r.id}</small>
+                </td>
                 <td>
                   {r.origin === "api"
                     ? "API"
@@ -815,6 +821,8 @@ export function Projects({
     [notice, tell] = useState("");
   const [confirm, ask] = useState<"delete" | "issue" | "revoke" | null>(null);
   const serial = useRef(0);
+  const [prompt, setPrompt] = useState<Prompt>(),
+    [selectedRow, pin] = useState<number>();
   const [focusIncident, focus] = useState<number>();
   const feed = space.notifications || [];
   const unread = feed.filter((i) => i.unread).length;
@@ -827,7 +835,19 @@ export function Projects({
   const p = history?.project.id === current?.id ? history?.project : current;
   const rows =
     history?.project.id === current?.id ? history?.readings || [] : [];
+  function investigate(q: Prompt) {
+    clear();
+    setPrompt(q);
+    change("AI Copilot");
+  }
+  function inspectRow(id: number) {
+    clear();
+    pin(id);
+    change("Readings");
+  }
   function clear() {
+    pin(undefined);
+    setPrompt(undefined);
     key("");
     tell("");
     fail("");
@@ -1390,6 +1410,29 @@ export function Projects({
                   <ChevronRight size={16} />
                 </button>
               )}
+              {view === "ML Analytics" && history && (
+                <Analytics
+                  key={p.id}
+                  rows={rows}
+                  project={p}
+                  canWrite={canWrite}
+                  ask={investigate}
+                  inspect={inspectRow}
+                />
+              )}
+              {view === "AI Copilot" && (
+                <Copilot
+                  key={p.id}
+                  project={p}
+                  initial={prompt}
+                  inspect={inspectRow}
+                  incident={(id) => {
+                    clear();
+                    focus(id);
+                    change("Incidents");
+                  }}
+                />
+              )}
               {view === "Incidents" &&
                 (history ? (
                   <Incidents
@@ -1398,6 +1441,12 @@ export function Projects({
                     items={history.incidents}
                     rules={history.rules}
                     initial={focusIncident}
+                    investigate={(id) =>
+                      investigate({
+                        question: "Explain incident #" + id,
+                        incident: id,
+                      })
+                    }
                     busy={busy}
                     canWrite={canWrite}
                     save={(path, data, done) =>
@@ -1505,7 +1554,33 @@ export function Projects({
                   )}
                 </>
               )}
-              {view === "Readings" && <Readings rows={rows} p={p} />}
+              {view === "Readings" && (
+                <>
+                  {selectedRow && (
+                    <div className="between">
+                      <p>
+                        {rows.some((r) => r.id === selectedRow)
+                          ? "Evidence · Reading #" + selectedRow
+                          : "Reading #" +
+                            selectedRow +
+                            " is outside the recent window. See the incident timeline for retained evidence."}
+                      </p>
+                      <button className="link" onClick={() => pin(undefined)}>
+                        All readings
+                      </button>
+                    </div>
+                  )}
+                  <Readings
+                    key={selectedRow}
+                    rows={
+                      selectedRow
+                        ? rows.filter((r) => r.id === selectedRow)
+                        : rows
+                    }
+                    p={p}
+                  />
+                </>
+              )}
               {view === "Connect" && (
                 <Connect
                   last={rows.find(

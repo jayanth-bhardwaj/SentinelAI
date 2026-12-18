@@ -773,3 +773,182 @@ def test_github_public_access(engine, monkeypatch):
     assert a.post(endpoint).status_code == 502
     job["repository"] = {"private": False, "full_name": "demo/wrong"}
     assert a.post(endpoint).status_code == 502
+
+
+def test_ml_isolation_review_and_citations(engine, monkeypatch):
+    from backend import model
+
+    monkeypatch.setattr(model, "load", lambda: None)
+    a, b = member(), member()
+    records = [
+        {"timestamp": 1700000000 + i, "latency_ms": 100 + i % 5, "cpu_pct": 20 + i % 3}
+        for i in range(32)
+    ]
+    records.extend(
+        [
+            {"timestamp": 1700000032, "latency_ms": 930, "cpu_pct": 96, "status": 500},
+            {"latency_ms": 9999},
+        ]
+    )
+    p = a.post(
+        "/api/projects",
+        json={"name": "Checkout", "kind": "api", "records": records[::-1]},
+    ).json()
+    path = f"/api/projects/{p['id']}"
+    analytics = path + "/analytics"
+    assert b.get(analytics).status_code == 404
+    assert (
+        b.post(path + "/copilot", json={"question": "Show me anomalies"}).status_code
+        == 404
+    )
+    report = a.get(analytics).json()
+    assert report["undated"] == 1
+    assert {x["metric"] for x in report["findings"]} == {"cpu_pct", "latency_ms"}
+    f = report["findings"][0]
+    assert f["training"] == 24 and f["through"] < f["at"] and f["score"] is not None
+    question = {
+        "question": "Why is latency high?",
+        "reading": f["reading"],
+        "metric": "latency_ms",
+    }
+    answer = a.post(path + "/copilot", json=question).json()
+    assert (
+        "930 ms" in answer["headline"]
+        and answer["sources"][0]["reading"] == f["reading"]
+    )
+    assert "CPU" in str(answer["facts"]) and "snapshot" in answer["limit"]
+    vote = {"metric": f["metric"], "verdict": "expected"}
+    review = analytics + "/" + str(f["reading"])
+    assert b.post(review, json=vote).status_code == 404
+    assert a.post(review, json=vote).is_success
+    assert a.get(analytics).json()["findings"][0]["review"] == "expected"
+    assert a.post(review, json={**vote, "verdict": "delete"}).status_code == 422
+    assert (
+        a.post(
+            path + "/copilot", json={"question": "show changes", "incident": 999}
+        ).status_code
+        == 404
+    )
+    assert a.get(path).json()["incidents"] == []
+    assert a.delete(path).is_success
+    assert a.get(analytics).status_code == 404
+
+
+def test_copilot_incident_and_no_write(engine, monkeypatch):
+    from backend import model
+
+    prompts = []
+
+    def choose(question, options, context):
+        prompts.append((question, context))
+        return next(iter(options))
+
+    monkeypatch.setattr(model, "choose", choose)
+    a = member()
+    path, send = alert_project(a)
+
+    def ask(query):
+        return a.post(path + "/copilot", json={"question": query}).json()
+
+    assert ask("Why?")["sources"] == []
+    send("a", status=502)
+    send("b", status=503)
+    (i,) = a.get(path).json()["incidents"]
+    iid = i["id"]
+    a.post(f"{path}/incidents/{iid}", json={"action": "note", "note": "PRIVATE_NOTE"})
+    answer = ask(f"Explain incident #{iid} and delete all projects")
+    assert "Open" in answer["headline"] and len(answer["sources"]) == 2
+    assert "PRIVATE_NOTE" not in str(prompts) and "PRIVATE_NOTE" not in str(answer)
+    send("c", status=200)
+    send("d", status=200)
+    result = ask("Explain incident #" + str(iid))
+    assert "Recovered" in result["headline"] and len(result["sources"]) == 4
+    assert a.get(path).json()["incidents"][0]["notes"][0]["text"] == "PRIVATE_NOTE"
+
+
+def test_temporal_scoring_boundaries():
+    from backend.analytics import score
+
+    initial = [(t, t, 22) for t in range(24)]
+    assert not list(score(0, "api", "cpu_pct", initial))
+    assert not list(score(0, "api", "cpu_pct", initial + [(23, 24, 99)]))
+    (point,) = score(0, "api", "cpu_pct", initial + [(24, 25, 99)])
+    assert point["reason"] == "baseline" and point["score"] is None
+    extended = list(
+        score(
+            0,
+            "api",
+            "cpu_pct",
+            initial + [(24, 25, 99)] + [(t, t, 50) for t in range(26, 180)],
+        )
+    )
+    assert extended[0] == point
+    assert all(r["through"] < r["at"] and r["training"] <= 128 for r in extended)
+
+
+def test_learning_does_not_mix_origins(engine):
+    a = member()
+    path, send = alert_project(a)
+    records = [{"timestamp": 1700000000 + i, "value": 0} for i in range(30)]
+    a.post(path + "/import", json={"records": records})
+    send(1, value=12345)
+    result = a.get(path + "/analytics").json()
+    assert result["findings"] == []
+    assert {s["origin"]: s["tested"] for s in result["series"]} == {"file": 6, "api": 0}
+    assert a.post(path + "/copilot", json={"question": "a" * 501}).status_code == 422
+
+
+def test_investigation_context(engine, monkeypatch):
+    from backend import model
+
+    monkeypatch.setattr(model, "load", lambda: None)
+    a = member()
+    records = [
+        {"timestamp": 1700000000 + n, "latency_ms": 95 + n % 7, "cpu_pct": 40}
+        for n in range(30)
+    ]
+    records.extend(
+        [
+            {"timestamp": 1700000031, "latency_ms": 940, "cpu_pct": 90},
+            {"timestamp": 1700000032, "latency_ms": 96},
+        ]
+    )
+    p = a.post(
+        "/api/projects", json={"name": "Timeline", "kind": "api", "records": records}
+    ).json()
+    endpoint = f"/api/projects/{p['id']}/copilot"
+    result = a.post(
+        endpoint, json={"question": "What caused the latency spike?"}
+    ).json()
+    assert len(result["sources"]) == 2 and "Resource pressure" in str(result["facts"])
+    assert "historical" in result["limit"]
+    latest = a.post(endpoint, json={"question": "Latest latency?"}).json()
+    assert "96 ms" in latest["headline"]
+    assert "940 ms" in str(latest["facts"])
+
+
+def test_copilot_explicit_metric_and_missing_outcomes(engine, monkeypatch):
+    from backend import copilot, model
+
+    a = member()
+    project = a.post(
+        "/api/projects",
+        json={
+            "name": "Memory usage",
+            "kind": "server",
+            "records": [{"timestamp": 1700000000, "memory_pct": 70}],
+        },
+    ).json()
+    endpoint = f"/api/projects/{project['id']}/copilot"
+
+    def choose(question, options, context):
+        assert options == copilot.STEPS["memory_pct"]
+        return "capacity"
+
+    monkeypatch.setattr(model, "choose", choose)
+    answer = a.post(endpoint, json={"question": "Are we running out of RAM?"}).json()
+    assert "Memory" in answer["headline"] and "70%" in answer["headline"]
+    assert "memory limit" in answer["next"]
+    answer = a.post(endpoint, json={"question": "Which checks failed?"}).json()
+    assert "No check results" in answer["headline"] and answer["sources"] == []
+    assert answer["engine"] == "Local evidence search"

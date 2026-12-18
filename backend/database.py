@@ -116,6 +116,7 @@ class Observation(Base):
     observed: Mapped[int | None] = mapped_column(BigInteger)
     origin: Mapped[str] = mapped_column(String(10))
     metrics: Mapped[dict] = mapped_column(JSON)
+    reviews: Mapped[dict | None] = mapped_column(JSON)
 
 
 class Incident(Base):

@@ -90,7 +90,9 @@ export async function api<T>(
   auth?: { probe?: string; tab?: boolean; remove?: boolean },
 ): Promise<T> {
   const response = await fetch("/api/" + path, {
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout(
+      path.endsWith("/copilot") || path.includes("/analytics") ? 45000 : 12000,
+    ),
     credentials: "same-origin",
     cache: "no-store",
     redirect: "error",

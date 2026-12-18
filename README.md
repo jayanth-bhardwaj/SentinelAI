@@ -13,6 +13,8 @@ Use **Connect** to collect GitHub Actions results, AWS EC2 CPU samples or Docker
 
 Website checks run every minute while the server is awake. The private preview can sleep. File imports also work in the preview. External agents require a reachable installation. **Explore demo workspace** opens a separate synthetic lab. Demo data cannot enter a registered project.
 
+Use **ML Analytics** to review unusual changes after 24 earlier dated measurements per source and metric. **AI Copilot** investigates project readings and incident evidence. The optional local language model helps interpret questions and select next checks. See [installation, model limits and evaluation](docs/intelligence.md).
+
 ## Run on a development machine
 
 Use Python 3.12, Node 24 with npm and Docker Compose v2. Commands below start in the repository root in PowerShell.
@@ -50,6 +52,8 @@ Sign-in is the default. Usernames accept 3–32 ASCII letters, digits, underscor
 - Run `python frontend/tests/incidents.py` on a disposable development instance to verify the live ingest and recovery flow. The test substitutes the desktop notification API so no system popups are sent.
 
 - Run `python frontend/tests/connectors.py` on a disposable development instance to test connector setup, report validation and session revocation. It uses fixture data by default. `LIVE_PUBLIC_GITHUB=1` exercises the GitHub API in the browser.
+
+- Run `python -m backend.evaluate` for the labelled anomaly benchmark. Run `python frontend/tests/intelligence.py` against a disposable development instance. Set `CHECK_LLM=1` to require the local language model in the browser test.
 
 ## Project documents
 

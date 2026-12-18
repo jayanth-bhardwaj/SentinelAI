@@ -17,7 +17,7 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import alerts, github, projects, websites
+from . import alerts, analytics, copilot, github, projects, websites
 from .database import ROOT, Audit, Login, Run, User, sessions
 from .simulator import Scenario, sample, snapshot
 
@@ -433,6 +433,33 @@ def import_report(pid: int, body: projects.Report, user: Actor, db: DB):
     result = projects.report(db, p, body, False)
     db.commit()
     return result
+
+
+@app.get("/api/projects/{pid}/analytics")
+def analytics_report(pid: int, user: Actor, db: DB):
+    projects.owned(db, user, pid)
+    rows = analytics.recent(db, pid)
+    db.expunge_all()
+    db.rollback()
+    return analytics.analyze(pid, rows)
+
+
+@app.post("/api/projects/{pid}/analytics/{rid}")
+def review_finding(pid: int, rid: int, body: analytics.Review, user: Actor, db: DB):
+    return analytics.review(db, projects.owned(db, user, pid, True), rid, body)
+
+
+@app.post("/api/projects/{pid}/copilot")
+def ask_copilot(pid: int, body: copilot.Question, user: Actor, db: DB):
+    project = projects.owned(db, user, pid)
+    limit_attempts(("copilot", user.id))
+    incidents = alerts.feed(db, user, pid)
+    rows = analytics.recent(db, pid)
+    db.expunge_all()
+    db.rollback()
+    return copilot.investigate(
+        body, rows, incidents, analytics.analyze(pid, rows), project.metric_name
+    )
 
 
 @app.post("/api/projects/{pid}/rules")
