@@ -8,13 +8,13 @@ export const guides = {
   server: {
     title: "Server or container",
     show: "CPU load and memory pressure",
-    need: "Run the collector on the host with Python and psutil, or export CPU and memory percentages from your monitoring tool.",
+    need: "Choose Docker for container metrics or AWS CloudWatch for EC2 CPU. You can also use the host collector or import a file.",
     next: "Use the host collector below. It measures the machine running it.",
   },
   delivery: {
     title: "Builds and deployments",
     show: "Failed builds, deployment outcomes and durations",
-    need: "Add a reporting step to your CI pipeline or export its job history. A repository URL alone cannot reveal deployment results.",
+    need: "Use the GitHub Actions connector with read access, send CI outcomes to the ingest API or export job history.",
     next: "Map the job result to level (ok or error), elapsed time to latency_ms and run ID to event_id. Send a record from each completed job.",
   },
   logs: {
@@ -31,7 +31,12 @@ export const guides = {
   },
 };
 export type Kind = keyof typeof guides;
+export type Connector = {
+  provider: "github" | "aws" | "docker";
+  target: string;
+};
 export type Project = {
+  connector: Connector | null;
   id: number;
   name: string;
   description: string;

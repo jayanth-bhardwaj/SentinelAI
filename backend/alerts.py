@@ -10,6 +10,7 @@ from sqlalchemy.orm import defer
 
 from .database import Audit, Incident, Project
 
+LIVE = {"website", "api", "aws", "github", "docker"}
 FRESH_SECONDS = 300
 RECOVERY_COUNT = 2
 
@@ -82,10 +83,8 @@ def signals(metrics):
 
 def evaluate(db, p, row):
     # All callers hold the project write lock or have just inserted it.
-    if (
-        row.origin not in {"website", "api"}
-        or not 0 <= row.received - row.observed <= FRESH_SECONDS
-    ):
+    freshness = 900 if row.origin == "aws" else FRESH_SECONDS
+    if row.origin not in LIVE or not 0 <= row.received - row.observed <= freshness:
         return
     config = rules(p)
     state = dict(p.alert_state or {})
@@ -108,7 +107,7 @@ def evaluate(db, p, row):
             continue
         breach = failed if failed is not None else value >= threshold
         # Long gaps must not join two unrelated streaks.
-        if row.observed - tracker.get("at", 0) > FRESH_SECONDS:
+        if row.observed - tracker.get("at", 0) > freshness and row.origin != "github":
             tracker = {}
         bad = tracker.get("bad", 0) + 1 if breach else 0
         good = 0 if breach else tracker.get("good", 0) + 1

@@ -1,3 +1,5 @@
+import { Connection, ConnectorFields, valid, providerName } from "./Connectors";
+import { Security } from "./Security";
 import {
   AlertInbox,
   Incidents,
@@ -65,7 +67,7 @@ import {
   type Reading,
   type Field,
 } from "./inspect";
-import { guides, type Kind, type Project } from "./guides";
+import { guides, type Kind, type Project, type Connector } from "./guides";
 import "./projects.css";
 
 const icons = {
@@ -99,7 +101,7 @@ const views = [
   "Connect",
   "Settings",
 ] as const;
-type View = (typeof views)[number] | "Inbox";
+type View = (typeof views)[number] | "Inbox" | "Security";
 const preview = location.hostname.endsWith(".preview.chatgpt.site");
 const fmt = (value: number) =>
   value.toLocaleString("en-US", { maximumFractionDigits: 2 });
@@ -142,7 +144,9 @@ function Importer({
   error,
   initial,
   initialUrl,
+  source,
 }: {
+  source?: Connector;
   initialUrl: string;
   project?: Project;
   onSave: (
@@ -152,6 +156,7 @@ function Importer({
     metric_name: string,
     records: Reading[],
     website?: Website,
+    connector?: Connector,
   ) => void;
   close: () => void;
   busy: boolean;
@@ -169,7 +174,9 @@ function Importer({
     url: initialUrl,
     authorized: false,
   });
+  const [connection, editConnection] = useState(source);
   const fileMode = !!project || initial === "file";
+  const configurable = !fileMode && ["delivery", "server"].includes(kind);
   const direct = kind === "api" && !fileMode && !!site.url.trim();
   const suggestedName = direct
     ? site.url
@@ -177,7 +184,9 @@ function Importer({
         .replace(/^https?:\/\//i, "")
         .split(/[/?#@]/)[0]
         .slice(0, 80)
-    : "";
+    : configurable && connection
+      ? connection.target.slice(0, 80)
+      : "";
   const { records, invalid } = scan
     ? projectRows(scan)
     : { records: [], invalid: 0 };
@@ -215,6 +224,7 @@ function Importer({
       label.trim() || "Value",
       records,
       direct ? site : undefined,
+      configurable ? connection : undefined,
     );
   }
   const details = guides[kind];
@@ -354,7 +364,10 @@ function Importer({
               What are you monitoring?
               <select
                 value={kind}
-                onChange={(e) => pick(e.target.value as Kind)}
+                onChange={(e) => {
+                  pick(e.target.value as Kind);
+                  editConnection(undefined);
+                }}
               >
                 {kinds.map((k) => (
                   <option key={k} value={k}>
@@ -371,6 +384,13 @@ function Importer({
                 ? "Map HTTP status and response time from your export. You can add a website later in Connect."
                 : details.need}
             </p>
+            {configurable && (
+              <ConnectorFields
+                kind={kind}
+                source={connection}
+                edit={editConnection}
+              />
+            )}
             {kind === "api" && !fileMode && (
               <WebsiteFields value={site} onChange={editSite} />
             )}
@@ -417,6 +437,7 @@ function Importer({
               busy ||
               (!project && !name.trim() && !suggestedName) ||
               (direct && !site.authorized) ||
+              (configurable && !!connection && !valid(connection)) ||
               (fileMode && !records.length)
             }
           >
@@ -469,7 +490,8 @@ function Readings({ rows, p }: { rows: Entry[]; p: Project }) {
                     ? "API"
                     : r.origin === "website"
                       ? "Website"
-                      : "Import"}
+                      : providerName(r.origin) +
+                        (r.origin.endsWith("-log") ? " · Snapshot" : "")}
                 </td>
                 <td className={isError(r) ? "bad" : ""}>
                   {r.reason ? failure(r.reason) : names(r, p)}
@@ -605,7 +627,11 @@ function Connect({
   secret,
   action,
   disabled,
+  save,
+  last,
 }: {
+  save: (path: string, data: unknown) => void;
+  last?: Entry;
   project: Project;
   secret: string;
   action: (kind: "issue" | "revoke") => void;
@@ -622,38 +648,50 @@ function Connect({
           : { level: "ok" };
   return (
     <div className="connect">
-      <article className="card pad">
-        <h2>{guides[p.kind].title}</h2>
-        <p>{guides[p.kind].next}</p>
-        {["api", "server"].includes(p.kind) && (
-          <>
-            <a href="/sentinel_collector.py" download className="link">
-              <Download size={16} />
-              Download Python collector
-            </a>
-            <h3>Collect readings for import</h3>
-            <p>
-              Run this in PowerShell on a machine you control with Python 3.
-              Replace the example address with an authorized, read-only health
-              endpoint if applicable.
-            </p>
-            <CopyBox
-              value={
-                (mode === "host"
-                  ? "python -m pip install psutil"
-                  : '$env:SENTINEL_TARGET = "https://your-service.example/health"') +
-                "\npython sentinel_collector.py " +
-                mode +
-                " --count 3 --interval 10"
-              }
-            />
-            <p>
-              Import the resulting readings.csv file. Use a different --out
-              filename for later runs.
-            </p>
-          </>
-        )}
-      </article>
+      {["delivery", "server"].includes(p.kind) && (
+        <Connection
+          key={p.id}
+          project={p}
+          save={save}
+          disabled={disabled}
+          Box={CopyBox}
+          last={last}
+        />
+      )}
+      {!p.connector && (
+        <article className="card pad">
+          <h2>{guides[p.kind].title}</h2>
+          <p>{guides[p.kind].next}</p>
+          {["api", "server"].includes(p.kind) && (
+            <>
+              <a href="/sentinel_collector.py" download className="link">
+                <Download size={16} />
+                Download Python collector
+              </a>
+              <h3>Collect readings for import</h3>
+              <p>
+                Run this in PowerShell on a machine you control with Python 3.
+                Replace the example address with an authorized, read-only health
+                endpoint if applicable.
+              </p>
+              <CopyBox
+                value={
+                  (mode === "host"
+                    ? "python -m pip install psutil"
+                    : '$env:SENTINEL_TARGET = "https://your-service.example/health"') +
+                  "\npython sentinel_collector.py " +
+                  mode +
+                  " --count 3 --interval 10"
+                }
+              />
+              <p>
+                Import the resulting readings.csv file. Use a different --out
+                filename for later runs.
+              </p>
+            </>
+          )}
+        </article>
+      )}
       <article className="card pad">
         <div className="between">
           <h2>Continuous reporting</h2>
@@ -666,37 +704,58 @@ function Connect({
             address accessible to your sender.
           </p>
         )}
-        <p>
-          Send one JSON observation per POST. Keep your project key on the
-          reporting server. Use a unique event ID for each observation and reuse
-          it only when retrying.
-        </p>
-        <CopyBox
-          value={
-            "POST " +
-            (preview ? "https://your-sentinel-host.example" : location.origin) +
-            "/api/ingest\nAuthorization: Bearer <project-key>\nContent-Type: application/json\n\n" +
-            JSON.stringify({ event_id: "unique-event-id", ...example })
-          }
-        />
-        <p>
-          Omit timestamp to use receipt time, or send Unix seconds. Only numeric
-          metrics and approved outcomes are accepted.
-        </p>
-        {["api", "server"].includes(p.kind) && (
+        {p.connector ? (
           <>
             <p>
-              For continuous checks, set SENTINEL_INGEST to the full ingest URL
-              and supply SENTINEL_KEY through your secret manager. Then run the
-              configured collector.
+              For unattended reporting, set SENTINEL_INGEST to this endpoint and
+              store your project key as SENTINEL_KEY. Never include it in a
+              command or report.
             </p>
             <CopyBox
               value={
-                "python sentinel_collector.py " +
-                mode +
-                " --push --count 0 --interval 60"
+                (preview
+                  ? "https://your-sentinel-host.example"
+                  : location.origin) + "/api/ingest"
               }
             />
+          </>
+        ) : (
+          <>
+            <p>
+              Send one JSON observation per POST. Keep your project key on the
+              reporting server. Use a unique event ID for each observation and
+              reuse it only when retrying.
+            </p>
+            <CopyBox
+              value={
+                "POST " +
+                (preview
+                  ? "https://your-sentinel-host.example"
+                  : location.origin) +
+                "/api/ingest\nAuthorization: Bearer <project-key>\nContent-Type: application/json\n\n" +
+                JSON.stringify({ event_id: "unique-event-id", ...example })
+              }
+            />
+            <p>
+              Omit timestamp to use receipt time, or send Unix seconds. Only
+              numeric metrics and approved outcomes are accepted.
+            </p>
+            {["api", "server"].includes(p.kind) && (
+              <>
+                <p>
+                  For continuous checks, set SENTINEL_INGEST to the full ingest
+                  URL and supply SENTINEL_KEY through your secret manager. Then
+                  run the configured collector.
+                </p>
+                <CopyBox
+                  value={
+                    "python sentinel_collector.py " +
+                    mode +
+                    " --push --count 0 --interval 60"
+                  }
+                />
+              </>
+            )}
           </>
         )}
         {secret && (
@@ -744,6 +803,7 @@ export function Projects({
     [current, select] = useState<Project>(),
     [history, read] = useState<History>(),
     [view, change] = useState<View>("Overview");
+  const [source, setSource] = useState<Connector>();
   const [initialUrl, prefill] = useState("");
   const [setup, configure] = useState<Kind | "file" | null>(null),
     [audit, log] = useState(false),
@@ -796,7 +856,8 @@ export function Projects({
     go(project, "Incidents");
     focus(item.id);
   }
-  function start(kind: Kind | "file", url = "") {
+  function start(kind: Kind | "file", url = "", source?: Connector) {
+    setSource(source);
     prefill(url);
     clear();
     configure(kind);
@@ -856,6 +917,7 @@ export function Projects({
     metric_name: string,
     records: Reading[],
     website?: Website,
+    connector?: Connector,
   ) {
     run(async () => {
       if (current) {
@@ -874,6 +936,7 @@ export function Projects({
           description,
           metric_name,
           website,
+          connector,
           records,
         });
         setSpace((s) => ({ ...s, projects: [created, ...s.projects] }));
@@ -927,7 +990,9 @@ export function Projects({
         }
       />
     ) : null;
-  const lastPush = rows.find((r) => r.origin === "api");
+  const lastPush = rows.find(
+    (r) => r.origin === "api" || r.origin === p?.connector?.provider,
+  );
   const age = lastPush && history ? history.now - lastPush.received : undefined;
   const status = stale
     ? "Disconnected"
@@ -944,9 +1009,11 @@ export function Projects({
                 ? "Check failed"
                 : "Monitoring"
       : age != null
-        ? age > 300
-          ? "Reporting stale"
-          : "Receiving data"
+        ? lastPush?.origin === "github"
+          ? "Runs received"
+          : age > (lastPush?.origin === "aws" ? 900 : 300)
+            ? "Reporting stale"
+            : "Receiving data"
         : rows.length
           ? "Imported data"
           : "Awaiting data";
@@ -954,11 +1021,13 @@ export function Projects({
     ? "Setup"
     : audit
       ? "Audit log"
-      : view === "Inbox"
-        ? "Alert inbox"
-        : p
-          ? p.name
-          : "Projects";
+      : view === "Security"
+        ? "Security Center"
+        : view === "Inbox"
+          ? "Alert inbox"
+          : p
+            ? p.name
+            : "Projects";
   const fileButton = (
     <button disabled={busy} className="primary" onClick={() => start("file")}>
       <UploadCloud size={16} />
@@ -991,7 +1060,13 @@ export function Projects({
           <h3>Workspace</h3>
           <button
             className={
-              !current && !setup && !audit && view !== "Inbox" ? "selected" : ""
+              !current &&
+              !setup &&
+              !audit &&
+              view !== "Inbox" &&
+              view !== "Security"
+                ? "selected"
+                : ""
             }
             onClick={() => go()}
           >
@@ -1005,6 +1080,13 @@ export function Projects({
             <Bell size={18} />
             Alert inbox{" "}
             {unread > 0 && <b className="incident-count">{unread}</b>}
+          </button>
+          <button
+            className={view === "Security" ? "selected" : ""}
+            onClick={() => go(undefined, "Security")}
+          >
+            <ShieldCheck size={18} />
+            Security Center
           </button>
           <button
             className={audit ? "selected" : ""}
@@ -1114,6 +1196,7 @@ export function Projects({
             <Importer
               initial={setup}
               initialUrl={initialUrl}
+              source={source}
               busy={busy}
               error={error}
               onSave={save}
@@ -1131,6 +1214,12 @@ export function Projects({
                 </div>
               ))}
             </article>
+          ) : view === "Security" ? (
+            <Security
+              projects={space.projects}
+              open={(pr) => go(pr, "Connect")}
+              refreshAt={space.at}
+            />
           ) : view === "Inbox" ? (
             <AlertInbox items={feed} open={openAlert} notifications={notices} />
           ) : !p ? (
@@ -1174,7 +1263,13 @@ export function Projects({
                         <Icon />
                         <span>
                           {pr.name}
-                          <small>{pr.website || guides[pr.kind].title}</small>
+                          <small>
+                            {pr.connector
+                              ? providerName(pr.connector.provider) +
+                                " · " +
+                                pr.connector.target
+                              : pr.website || guides[pr.kind].title}
+                          </small>
                         </span>
                         <ChevronRight size={16} />
                       </button>
@@ -1245,11 +1340,30 @@ export function Projects({
                 <div>
                   <h1>{p.name}</h1>
                   <p>
-                    {guides[p.kind].title}
+                    {p.connector
+                      ? providerName(p.connector.provider) +
+                        " · " +
+                        p.connector.target
+                      : guides[p.kind].title}
                     {p.description ? " · " + p.description : ""}
                   </p>
                 </div>
-                {canWrite && fileButton}
+                {canWrite &&
+                  (p.connector
+                    ? view !== "Connect" && (
+                        <button
+                          className="primary"
+                          disabled={busy}
+                          onClick={() => {
+                            clear();
+                            change("Connect");
+                          }}
+                        >
+                          <UploadCloud size={16} />
+                          Collect readings
+                        </button>
+                      )
+                    : fileButton)}
               </div>
               <div className="project-tabs">
                 {views.map((x) => (
@@ -1308,7 +1422,11 @@ export function Projects({
                     <article className="card pad empty">
                       <PlugZap size={30} />
                       <h2>Waiting for your first reading</h2>
-                      <p>{guides[p.kind].need}</p>
+                      <p>
+                        {p.connector
+                          ? "Collect a snapshot in Connect or set up continuous reporting from an authorized machine."
+                          : guides[p.kind].need}
+                      </p>
                       <button
                         className="link"
                         onClick={() => change("Connect")}
@@ -1324,11 +1442,14 @@ export function Projects({
                           : "Latest " + rows.length + " readings"}{" "}
                         · Last received {stamp(rows[0].received)}
                         {lastPush
-                          ? " · Last API report " + stamp(lastPush.received)
+                          ? " · Last " +
+                            providerName(lastPush.origin) +
+                            " report " +
+                            stamp(lastPush.received)
                           : ""}
                       </p>
                       <Metrics rows={rows} project={p} />
-                      {!p.website && (
+                      {!p.website && !p.connector && (
                         <article className="card pad">
                           <div className="between">
                             <h2>What you can monitor next</h2>
@@ -1387,6 +1508,44 @@ export function Projects({
               {view === "Readings" && <Readings rows={rows} p={p} />}
               {view === "Connect" && (
                 <Connect
+                  last={rows.find(
+                    (r) =>
+                      r.origin === p.connector?.provider ||
+                      r.origin === p.connector?.provider + "-log",
+                  )}
+                  save={(path, data) =>
+                    run(async () => {
+                      if (path === "connector") {
+                        const next = await api<Project>(
+                          "projects/" + p.id + "/connector",
+                          data,
+                        );
+                        setSpace((s) => ({
+                          ...s,
+                          projects: s.projects.map((pr) =>
+                            pr.id === next.id ? next : pr,
+                          ),
+                        }));
+                        tell(
+                          "Data source saved. Collect a report to verify it.",
+                        );
+                      } else {
+                        const result = await api<{
+                          accepted: number;
+                          duplicates: number;
+                        }>("projects/" + p.id + "/report", data);
+                        clear();
+                        change("Overview");
+                        tell(
+                          result.accepted +
+                            " saved · " +
+                            result.duplicates +
+                            " duplicates skipped",
+                        );
+                      }
+                      await refresh();
+                    })
+                  }
                   project={p}
                   secret={secret}
                   disabled={busy || !canWrite}

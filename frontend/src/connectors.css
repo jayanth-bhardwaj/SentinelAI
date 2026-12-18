@@ -1,0 +1,64 @@
+.provider .between {
+  flex-wrap: wrap;
+}
+.provider h2 svg,
+.security h2 svg {
+  color: var(--accent);
+}
+.provider .resource {
+  color: #dfe9f4;
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+.provider h3 {
+  margin-block: 24px 12px;
+}
+.provider details {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.provider summary {
+  color: var(--accent);
+  font-weight: 550;
+  cursor: pointer;
+}
+.connector-drop {
+  cursor: pointer;
+  background: #10242c;
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  border: 1px dashed #38897f;
+  border-radius: 10px;
+  padding: 20px;
+  position: relative;
+}
+.connector-drop input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.connector-drop:focus-within {
+  outline: 2px solid var(--accent);
+}
+.provider .sample {
+  display: block;
+  margin-bottom: 14px;
+}
+.security .link {
+  margin: 14px 0;
+}
+.security .callout {
+  margin-bottom: 18px;
+  border-radius: 10px;
+}
+.security .callout p {
+  margin-bottom: 0;
+  color: inherit;
+}

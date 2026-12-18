@@ -12,6 +12,42 @@ Sign in with a registered account. Each project belongs to one account. Type par
 
 A single probe measures its own request. Fleet-wide throughput or historical availability cannot be inferred from that result. Container readings from psutil may reflect the host. Prefer container-specific metrics for precise resource limits.
 
+## GitHub, AWS and Docker
+
+Type `github`, `aws` or `docker` in Projects and select a suggestion. Pick **Set up**, confirm the data source, then supply the resource name. You can also open **Connect** on an unconfigured Builds and deployments or Server or container project. The saved provider and resource label are fixed to keep histories separate. A saved configuration alone does not verify access.
+
+| Provider | Resource example | Measurements | Access |
+|---|---|---|---|
+| GitHub Actions | `owner/repository` | Outcomes and approximate elapsed seconds for up to 30 recent completed runs across workflows | Public browser fetch, or GitHub CLI with Actions read access |
+| AWS CloudWatch | `us-east-1:i-0123456789abcdef0` | Five-minute average EC2 CPU utilization for the last two hours | AWS CLI with an authorized profile and `cloudwatch:GetMetricStatistics` |
+| Docker | `checkout-api` | Container state, health if configured, CPU divided by Docker host logical cores and memory as a percentage of the container limit | Docker CLI with access to the intended Docker context |
+
+### Collect a snapshot
+
+For public repositories, choose **Fetch public runs** under Connect. The server requests that repository path from api.github.com without passing user credentials. It checks that every run belongs to the configured public repository. Review and import the results. Private repositories and networks blocking the GitHub API can use the local collector. GitHub results exclude skipped, cancelled and neutral runs. Elapsed seconds use the difference between run start and last update, so later edits may affect the estimate.
+
+For all three providers, download `sentinel_connect.py` from Connect. Use Python 3.11 or newer on a trusted machine with the relevant CLI configured. Choose one command and replace the example target. The CLI reads provider credentials from its usual environment. Never paste tokens into project fields. Docker daemon access is privileged. CloudWatch requests may incur charges.
+
+```sh
+python sentinel_connect.py github owner/repository
+python sentinel_connect.py aws us-east-1:i-0123456789abcdef0
+python sentinel_connect.py docker checkout-api
+```
+
+In the same project's **Connect** tab select the generated JSON file and choose **Import snapshot**. Reports contain the provider, resource label, normalized readings and event identifiers. Keep them private. Files are never overwritten. Use `--out another.json` for subsequent collections. File imports do not affect incidents.
+
+### Push live readings
+
+On a reachable deployment set `SENTINEL_INGEST` to its HTTPS /api/ingest endpoint and provide `SENTINEL_KEY` using a secret manager. Append `--push` to deliver once, or `--push --watch` for continuous monitoring. The collector checks every minute for GitHub and Docker and every five minutes for AWS. Stop with Ctrl+C. Supervise it for restart after failures. The private cloud preview is suitable for snapshot import only for these connectors. It requires a signed-in browser session.
+
+Project keys are write-only. Report labels must match the saved provider and resource, but are supplied by the sender. Use one trusted source per project. Repeated retained IDs are skipped across snapshot and live delivery. The browser report endpoint is `POST /api/projects/{id}/report`. Both it and live ingestion accept the collector's report format. Data from CLI tools is normalized before upload. GitHub workflow logs, credentials and raw process information are excluded.
+
+The live alert engine tracks connector readings separately from generic API and website data. CloudWatch allows up to 15 minutes of delay and 15 minutes between points. GitHub uses the standard five-minute freshness window for each incoming event, with no gap reset between runs. A new GitHub project defaults to one breach for alerting. Two healthy results still confirm recovery. All workflows in a repository share this stream. Polling can miss runs in busy repositories. An idle repository, a missing resource or a stopped collector is not itself an incident.
+
+## Account security
+
+**Security Center** shows the last 30 account events, failed sign-ins over 24 hours, active sessions other than the current one and projects with active ingest keys. Three failed password checks against your SentinelAI username within ten minutes display a warning on this page. The counts begin after deployment. **Sign out other sessions** invalidates other active browser sessions and keeps this session and ingest keys intact. Select a project to rotate or revoke its key. This screen covers the signed-in account only. External application security events need their own event sources and detection rules.
+
 ## Automatic website checks
 
 Enter your domain or a full public HTTPS address in Projects and select **Set up website monitoring**. For an existing Website or API project, open **Connect**. Use a read-only page you have permission to monitor. The address is saved in the project. Keep secrets out of the hostname and path. Only standard HTTPS on port 443 is supported, without IP literals, credentials, query strings or fragments.
@@ -35,9 +71,9 @@ Open **Incidents → Edit rules** in a project. The default rules apply to new l
 | CPU or memory | At least 90% for the corresponding metric | Warning |
 | Custom measurement | Disabled until you set a numeric threshold | Warning |
 
-The default trigger is two consecutive breaches, configurable from one to five. Blanking a numeric field turns off new alerts for that metric. Each project tracks website and ingest API readings independently. Use a separate project for each monitored service. The ingest API treats all producers using the same project key as one stream.
+The default trigger is two consecutive breaches, configurable from one to five. New GitHub connectors use one breach by default. Blanking a numeric field turns off new alerts for that metric. Each project tracks website and ingest API readings independently. Use a separate project for each monitored service. The ingest API treats all producers using the same project key as one stream.
 
-- Only new live readings with the relevant metric count. File imports, retries with the same retained event ID, older out-of-order samples, future samples and readings over five minutes old cannot trigger or clear an incident. Equal timestamps use arrival order. A gap over five minutes resets a partial streak. Choose a reporting interval below five minutes.
+- Only new live readings with the relevant metric count. File imports, retries with the same retained event ID, older out-of-order samples, future samples and readings over five minutes old cannot trigger or clear an incident. Equal timestamps use arrival order. For generic ingestion and website checks, a gap over five minutes resets a partial streak. See the provider exceptions above. Choose a reporting interval below five minutes.
 - A breach opens one incident per signal and source once the trigger count is reached. Repeated breaches update the evidence. Missing data never counts as healthy. Two consecutive healthy samples for that signal and source close the incident as **Recovered**. Lack of data alone does not trigger an outage alert.
 - **Alert inbox** lists all active incidents and 50 recent closures. The project tab includes 100 recent closures, evidence and notes. The owner can mark notifications read, acknowledge active incidents, record notes or dismiss with a reason. Dismissal is separate from verified recovery. Fresh breaches can open a new incident. Do not include secrets or personal data in notes.
 - The server records incident updates while running, including when the browser is closed. The dashboard polls every ten seconds. **Enable desktop alerts** is optional for the current tab, subject to browser permission, background throttling and tab lifetime. Desktop alerts can expose project names on the device. There is no email, SMS or offline push delivery.

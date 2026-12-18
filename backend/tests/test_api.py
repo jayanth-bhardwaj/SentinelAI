@@ -616,3 +616,160 @@ def test_website_incidents_independent_from_ingest(engine, monkeypatch):
     send(2, status=200)
     assert check()["status"] == "Open"
     assert check()["status"] == "Recovered"
+
+
+def test_connector_identity_and_live_alarms(engine):
+    import time
+
+    a, b = member(), member()
+    now = int(time.time())
+    cfg = {"provider": "github", "target": "demo/builds"}
+    p = a.post(
+        "/api/projects", json={"kind": "delivery", "name": "Builds", "connector": cfg}
+    ).json()
+    path = f"/api/projects/{p['id']}"
+    assert p["connector"] == cfg and p["metric_name"] == "Run duration (s)"
+    assert b.post(path + "/connector", json=cfg).status_code == 404
+    assert (
+        a.post(path + "/connector", json={**cfg, "target": "demo/other"}).status_code
+        == 409
+    )
+    assert (
+        a.post(path + "/connector", json={**cfg, "target": "x/y;other"}).status_code
+        == 422
+    )
+    key = a.post(path + "/key").json()["key"]
+
+    def row(n, level):
+        return {
+            "event_id": f"run-{n}-1",
+            "timestamp": now - 20 + n,
+            "level": level,
+            "value": 70,
+        }
+
+    def push(records, **overrides):
+        return a.post(
+            "/api/ingest",
+            headers={"Authorization": "Bearer " + key},
+            json={**cfg, "records": records, **overrides},
+        )
+
+    snapshot = {**cfg, "records": [row(1, "error")]}
+    assert b.post(path + "/report", json=snapshot).status_code == 404
+    assert a.post(path + "/report", json=snapshot).json()["accepted"] == 1
+    assert not a.get(path).json()["incidents"]
+    assert push([row(1, "error")]).json()["duplicates"] == 1
+    assert push([row(2, "error")], target="demo/wrong").status_code == 409
+    assert push([{**row(2, "error"), "token": "test"}]).status_code == 422
+    assert push([row(2, "error")]).json()["accepted"] == 1
+    assert push([row(2, "error")]).json()["duplicates"] == 1
+    (i,) = a.get(path).json()["incidents"]
+    assert i["origin"] == "github" and i["hits"] == 1
+    assert push([row(4, "ok"), row(3, "ok")]).json()["accepted"] == 2
+    assert a.get(path).json()["incidents"][0]["status"] == "Recovered"
+    assert a.delete(path + "/key").is_success
+    assert push([row(5, "ok")]).status_code == 401
+
+
+@pytest.mark.parametrize(
+    "source,target", [("aws", "us-east-1:i-0123456789abcdef0"), ("docker", "checkout")]
+)
+def test_cloud_and_container(engine, source, target):
+    import time
+
+    a = member()
+    cfg = {"provider": source, "target": target}
+    record = {"kind": "server", "name": "app", "connector": cfg}
+    assert a.post("/api/projects", json={**record, "kind": "api"}).status_code == 422
+    p = a.post("/api/projects", json=record).json()
+    path = f"/api/projects/{p['id']}"
+    key = a.post(path + "/key").json()["key"]
+    now = int(time.time())
+    times = [now - 650, now - 350] if source == "aws" else [now - 90, now - 30]
+    rows = [
+        {
+            "event_id": ("cpu-" if source == "aws" else "stats-") + str(t),
+            "timestamp": t,
+            "cpu_pct": 96,
+            **({"level": "ok", "memory_pct": 42} if source == "docker" else {}),
+        }
+        for t in times
+    ]
+    response = a.post(
+        "/api/ingest",
+        json={**cfg, "records": rows},
+        headers={"Authorization": "Bearer " + key},
+    )
+    assert response.json()["accepted"] == 2
+    (i,) = a.get(path).json()["incidents"]
+    assert i["origin"] == source and i["signal"] == "cpu_pct"
+    assert (
+        a.post(path + "/report", json={**cfg, "records": rows}).json()["duplicates"]
+        == 2
+    )
+
+
+def test_security_session_boundaries(engine):
+    a, b, other = client(), client(), member()
+    credentials = {"username": "team-owner", "password": token_urlsafe(18)}
+    assert a.post("/api/register", json=credentials).is_success
+    assert b.post("/api/login", json=credentials).is_success
+    for _ in range(3):
+        assert (
+            client()
+            .post("/api/login", json={**credentials, "password": token_urlsafe(18)})
+            .status_code
+            == 401
+        )
+    info = a.get("/api/security").json()
+    assert info["failures_10m"] == 3 and len(info["other_sessions"]) == 1
+    assert other.get("/api/security").json()["failures_day"] == 0
+    assert a.post("/api/security/revoke").json()["revoked"] == 1
+    assert a.get("/api/me").is_success and other.get("/api/me").is_success
+    assert b.get("/api/me").status_code == 401
+    demo = client()
+    demo.post("/api/demo")
+    assert demo.get("/api/security").status_code == 403
+
+
+def test_github_public_access(engine, monkeypatch):
+    import io
+    import json
+
+    from backend import github
+
+    a, b = member(), member()
+    cfg = {"provider": "github", "target": "demo/ci"}
+    p = a.post(
+        "/api/projects", json={"kind": "delivery", "name": "CI", "connector": cfg}
+    ).json()
+    path = f"/api/projects/{p['id']}"
+    endpoint = path + "/public-runs"
+    job = {
+        "id": 42,
+        "run_attempt": 1,
+        "repository": {"private": False, "full_name": "Demo/CI"},
+        "run_started_at": "2025-05-04T12:20:06Z",
+        "updated_at": "2025-05-04T12:20:43Z",
+        "conclusion": "success",
+        "name": "omit",
+    }
+
+    class Fake:
+        def open(self, request, timeout):
+            assert request.full_url.startswith(
+                "https://api.github.com/repos/demo/ci/actions/runs?"
+            )
+            assert not request.has_header("Authorization")
+            return io.BytesIO(json.dumps({"workflow_runs": [job]}).encode())
+
+    monkeypatch.setattr(github, "build_opener", lambda *_: Fake())
+    assert b.post(endpoint).status_code == 404
+    response = a.post(endpoint)
+    assert response.json()["records"][0]["value"] == 37 and "omit" not in response.text
+    assert a.get(path).json()["readings"] == []
+    job["repository"]["private"] = True
+    assert a.post(endpoint).status_code == 502
+    job["repository"] = {"private": False, "full_name": "demo/wrong"}
+    assert a.post(endpoint).status_code == 502

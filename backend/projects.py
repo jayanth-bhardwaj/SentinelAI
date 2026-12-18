@@ -1,6 +1,7 @@
 """User-owned projects. Never store raw files, log text or source code."""
 
 import json
+import re
 import time
 from hashlib import sha256
 from secrets import token_urlsafe
@@ -59,7 +60,28 @@ class Monitor(Payload):
     website: Website | None = None
 
 
+class Connector(Payload):
+    provider: Literal["github", "aws", "docker"]
+    target: str = Field(min_length=1, max_length=140)
+
+    @model_validator(mode="after")
+    def validate_target(self):
+        patterns = {
+            "github": r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}",
+            "aws": r"[a-z]{2}(?:-[a-z]+)+-[0-9]:i-(?:[a-f0-9]{8}|[a-f0-9]{17})",
+            "docker": r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}",
+        }
+        if not re.fullmatch(
+            patterns[self.provider], self.target
+        ) or self.target.endswith(("/.", "/..")):
+            raise ValueError("Invalid resource name")
+        if self.provider == "github":
+            self.target = self.target.lower()
+        return self
+
+
 class NewProject(Payload):
+    connector: Connector | None = None
     website: Website | None = None
     name: str = Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1F]+$")
     description: str = Field(default="", max_length=400)
@@ -70,6 +92,75 @@ class NewProject(Payload):
 
 class Event(Reading):
     event_id: str = Field(min_length=1, max_length=96)
+
+
+class Report(Connector):
+    records: list[Event] = Field(min_length=1, max_length=30)
+
+    @model_validator(mode="after")
+    def valid_records(self):
+        for row in self.records:
+            if row.timestamp is None:
+                raise ValueError("Missing event time")
+            names = row.model_fields_set - {"event_id", "timestamp"}
+            if self.provider == "github":
+                valid = (
+                    names in ({"level"}, {"level", "value"})
+                    and row.level in ("ok", "error")
+                    and (row.value is None or row.value >= 0)
+                    and re.fullmatch(r"run-[0-9]+-[0-9]+", row.event_id)
+                )
+            elif self.provider == "aws":
+                valid = (
+                    names == {"cpu_pct"}
+                    and row.cpu_pct is not None
+                    and row.event_id == f"cpu-{row.timestamp}"
+                )
+            else:
+                valid = (
+                    row.event_id == f"stats-{row.timestamp}"
+                    and row.level in ("ok", "error", "warning")
+                    and (
+                        (names == {"level"} and row.level == "error")
+                        or (
+                            names == {"level", "cpu_pct", "memory_pct"}
+                            and row.cpu_pct is not None
+                            and row.memory_pct is not None
+                        )
+                    )
+                )
+            if not valid:
+                raise ValueError("Invalid provider reading")
+        if len({row.event_id for row in self.records}) != len(self.records):
+            raise ValueError("Duplicate report event")
+        return self
+
+
+def bind(db, p, connector):
+    kind = "delivery" if connector.provider == "github" else "server"
+    if p.kind != kind:
+        raise HTTPException(422, "This connector requires a matching project type.")
+    source = connector.model_dump()
+    if p.connector and p.connector != source:
+        raise HTTPException(409, "Create a separate project for a different resource.")
+    if not p.connector:
+        p.connector = source
+        if connector.provider == "github":
+            if p.metric_name == "Value":
+                p.metric_name = "Run duration (s)"
+            if not p.alert_rules:
+                p.alert_rules = {**alerts.rules(p), "consecutive": 1}
+        record(db, p, "Configured " + connector.provider + " connector")
+
+
+def report(db, p, data, live):
+    if p.connector != {"provider": data.provider, "target": data.target}:
+        raise HTTPException(
+            409, "Report does not match the configured project resource."
+        )
+    origin = data.provider if live else data.provider + "-log"
+    rows = sorted(data.records, key=lambda r: r.timestamp)
+    return save_readings(db, p, rows, origin)
 
 
 def require_member(user, write=False):
@@ -95,6 +186,7 @@ def describe(p):
         "metric_name": p.metric_name,
         "key_active": p.key_digest is not None,
         "website": p.website,
+        "connector": p.connector,
         "next_check": p.next_check,
         "created_at": p.created_at,
     }
@@ -150,8 +242,8 @@ def save_readings(db, p, rows, origin):
         json.dumps([row.model_dump(exclude_none=True) for row in rows], sort_keys=True)
     )
     for i, row in enumerate(rows):
-        if origin == "api":
-            key = fingerprint("api:" + row.event_id)
+        if origin != "file":
+            key = fingerprint(origin.removesuffix("-log") + ":" + row.event_id)
             observed = row.timestamp if row.timestamp is not None else at
         else:
             key = fingerprint(f"file:{content}:{i}")
@@ -178,10 +270,10 @@ def save_readings(db, p, rows, origin):
             pending.pop(key, None)
     if pending:
         db.add_all(pending.values())
-        if origin == "file":
+        if origin == "file" or origin.endswith("-log"):
             record(db, p, f"Imported {len(pending)} readings")
         db.flush()
-        if origin == "api":
+        if origin in alerts.LIVE:
             for reading in pending.values():
                 alerts.evaluate(db, p, reading)
         trim(db, p.id)
@@ -255,11 +347,13 @@ def create(db, user, body):
         raise HTTPException(409, "This workspace already has 50 projects.")
     if body.website and (body.kind != "api" or body.records):
         raise HTTPException(422, "Use a Website or API project without a file.")
+    if body.connector and (body.website or body.records):
+        raise HTTPException(422, "Use one project source at setup.")
     verified = body.website.verify() if body.website else None
     p = Project(
         owner_id=user.id,
         created_at=int(time.time()),
-        **body.model_dump(exclude={"records", "website"}),
+        **body.model_dump(exclude={"records", "website", "connector"}),
     )
     db.add(p)
     try:
@@ -267,6 +361,8 @@ def create(db, user, body):
     except IntegrityError:
         raise HTTPException(409, "Choose a different project name.") from None
     record(db, p, "Created")
+    if body.connector:
+        bind(db, p, body.connector)
     if verified:
         connect(db, p, verified)
     if body.records:
@@ -303,6 +399,10 @@ def ingest(db, authorization, event):
     )
     if not p:
         raise HTTPException(401, "Invalid project ingest key.")
-    result = save_readings(db, p, [event], "api")
+    result = (
+        report(db, p, event, True)
+        if isinstance(event, Report)
+        else save_readings(db, p, [event], "api")
+    )
     db.commit()
     return result

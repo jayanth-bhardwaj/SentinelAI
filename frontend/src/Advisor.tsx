@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ArrowRight, Compass, Search, ArrowUpLeft } from "lucide-react";
-import { guides, type Kind } from "./guides";
+import { guides, type Kind, type Connector } from "./guides";
 
 // Deterministic suggestions. Typing stays local. Only explicit setup can initiate a check.
 const matches: Record<Kind, RegExp> = {
@@ -20,7 +20,7 @@ const examples: { label: string; kind: Kind }[] = [
   { label: "Server CPU and memory usage", kind: "server" },
   { label: "Application logs and exceptions", kind: "logs" },
   { label: "GitHub Actions builds and deployments", kind: "delivery" },
-  { label: "AWS EC2 CPU and memory", kind: "server" },
+  { label: "AWS EC2 CPU in CloudWatch", kind: "server" },
   { label: "CSV sales and order trends", kind: "other" },
   { label: "Docker container resources", kind: "server" },
   { label: "GitLab CI pipeline failures", kind: "delivery" },
@@ -79,14 +79,29 @@ function suggestions(query: string, kinds: Kind[]): Suggestion[] {
 export function Advisor({
   start,
 }: {
-  start: (kind: Kind | "file", url?: string) => void;
+  start: (kind: Kind | "file", url?: string, source?: Connector) => void;
 }) {
   const [text, type] = useState(""),
     [requested, show] = useState(false),
     [focused, focus] = useState(false),
     [index, highlight] = useState(-1),
     [choice, choose] = useState<Kind>();
+  const [savedRepo, remember] = useState("");
   const query = text.trim();
+  const repo =
+    query
+      .match(
+        /^(?:https?:\/\/)?(?:www\.)?github\.com\/([a-z0-9-]+\/[a-z0-9_.-]+)\/?$/i,
+      )?.[1]
+      ?.replace(/\.git$/i, "") || savedRepo;
+  function hint(k: Kind): Connector | undefined {
+    if (k === "delivery" && (repo || /github/i.test(query)))
+      return { provider: "github", target: repo };
+    if (k === "server" && /docker/i.test(query))
+      return { provider: "docker", target: "" };
+    if (k === "server" && /aws|ec2|cloudwatch/i.test(query))
+      return { provider: "aws", target: "" };
+  }
   const matchesInput = (Object.keys(matches) as Kind[]).filter((k) =>
     matches[k].test(query.replace(/https?:\/\//gi, "")),
   );
@@ -125,6 +140,7 @@ export function Advisor({
       return;
     }
     if (item) {
+      remember(repo);
       type(item.label);
       choose(item.kind);
     }
@@ -154,6 +170,7 @@ export function Advisor({
             placeholder="Describe your work or enter a website"
             value={text}
             onChange={(e) => {
+              remember("");
               type(e.target.value);
               choose(undefined);
               show(false);
@@ -231,7 +248,7 @@ export function Advisor({
             <section key={k}>
               <div className="between">
                 <h3>{guides[k].title}</h3>
-                <button className="link" onClick={() => start(k, url)}>
+                <button className="link" onClick={() => start(k, url, hint(k))}>
                   Set up <ArrowRight size={14} />
                 </button>
               </div>

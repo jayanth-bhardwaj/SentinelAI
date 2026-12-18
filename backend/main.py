@@ -17,7 +17,7 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import alerts, projects, websites
+from . import alerts, github, projects, websites
 from .database import ROOT, Audit, Login, Run, User, sessions
 from .simulator import Scenario, sample, snapshot
 
@@ -49,7 +49,13 @@ async def guards(request: Request, call_next):
             return JSONResponse({"detail": "Request origin rejected"}, 403)
         if (
             int(request.headers.get("content-length", "0"))
-            > (262144 if request.url.path.startswith("/api/projects") else 4096)
+            > (
+                262144
+                if request.url.path.startswith("/api/projects")
+                else 16384
+                if request.url.path == "/api/ingest"
+                else 4096
+            )
             or "transfer-encoding" in request.headers
         ):
             return JSONResponse({"detail": "Payload too large"}, 413)
@@ -232,10 +238,79 @@ def login(body: Credentials, request: Request, response: Response, db: DB):
     try:
         hasher.verify(user.password_hash if user else dummy, body.password)
     except VerifyMismatchError:
+        if user:
+            audit(db, user, "Failed sign-in")
+            db.commit()
         raise HTTPException(401, "Invalid username or password.")
     if not user:
         raise HTTPException(401, "Invalid username or password.")
     return issue(request, response, db, user, "Signed in")
+
+
+@app.get("/api/security")
+def security(request: Request, user: Actor, db: DB):
+    projects.require_member(user)
+    at = now()
+    failures = list(
+        db.scalars(
+            select(Audit.at)
+            .where(
+                Audit.user_id == user.id,
+                Audit.action == "Failed sign-in",
+                Audit.at >= at - 86400,
+            )
+            .order_by(Audit.at.desc())
+        )
+    )
+    others = list(
+        db.scalars(
+            select(Login.expires)
+            .where(
+                Login.user_id == user.id,
+                Login.expires > at,
+                Login.digest != digest(request),
+            )
+            .order_by(Login.expires.desc())
+        )
+    )
+    return {
+        "other_sessions": others,
+        "failures_day": len(failures),
+        "failures_10m": sum(t >= at - 600 for t in failures),
+        "latest_failure": failures[0] if failures else None,
+        "activity": db.scalars(
+            select(Audit)
+            .where(
+                Audit.user_id == user.id,
+                Audit.action.in_(
+                    [
+                        "Account created",
+                        "Failed sign-in",
+                        "Signed in",
+                        "Signed out",
+                        "Revoked other sessions",
+                    ]
+                ),
+            )
+            .order_by(Audit.id.desc())
+            .limit(30)
+        ).all(),
+    }
+
+
+@app.post("/api/security/revoke")
+def revoke_sessions(request: Request, user: Actor, db: DB):
+    projects.require_member(user)
+    result = db.execute(
+        delete(Login).where(
+            Login.user_id == user.id,
+            Login.digest != digest(request),
+            Login.expires > now(),
+        )
+    )
+    audit(db, user, "Revoked other sessions")
+    db.commit()
+    return {"revoked": result.rowcount}
 
 
 @app.post("/api/logout")
@@ -334,6 +409,32 @@ def create_project(body: projects.NewProject, user: Actor, db: DB):
     return projects.create(db, user, body)
 
 
+@app.post("/api/projects/{pid}/connector")
+def configure_connector(pid: int, body: projects.Connector, user: Actor, db: DB):
+    p = projects.owned(db, user, pid, True)
+    projects.bind(db, p, body)
+    db.commit()
+    return projects.describe(p)
+
+
+@app.post("/api/projects/{pid}/public-runs")
+def fetch_github(pid: int, user: Actor, db: DB):
+    project = projects.owned(db, user, pid)
+    projects.require_member(user, True)
+    limit_attempts(("github", user.id))
+    connector = project.connector
+    db.rollback()
+    return github.public_runs(connector).model_dump(exclude_none=True)
+
+
+@app.post("/api/projects/{pid}/report")
+def import_report(pid: int, body: projects.Report, user: Actor, db: DB):
+    p = projects.owned(db, user, pid, True)
+    result = projects.report(db, p, body, False)
+    db.commit()
+    return result
+
+
 @app.post("/api/projects/{pid}/rules")
 def configure_rules(pid: int, body: alerts.Rules, user: Actor, db: DB):
     return alerts.configure(db, projects.owned(db, user, pid, True), body)
@@ -380,7 +481,7 @@ def remove_project(pid: int, user: Actor, db: DB):
 
 
 @app.post("/api/ingest")
-def ingest_event(body: projects.Event, request: Request, db: DB):
+def ingest_event(body: projects.Event | projects.Report, request: Request, db: DB):
     return projects.ingest(db, request.headers.get("authorization", ""), body)
 
 

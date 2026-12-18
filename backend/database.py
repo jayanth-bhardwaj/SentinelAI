@@ -98,6 +98,7 @@ class Project(Base):
     next_check: Mapped[int | None] = mapped_column(BigInteger, index=True)
     alert_rules: Mapped[dict | None] = mapped_column(JSON)
     alert_state: Mapped[dict | None] = mapped_column(JSON)
+    connector: Mapped[dict | None] = mapped_column(JSON)
 
 
 class Observation(Base):

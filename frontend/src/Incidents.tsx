@@ -1,3 +1,4 @@
+import { providerName } from "./Connectors";
 import { useEffect, useRef, useState } from "react";
 import {
   Bell,
@@ -28,7 +29,7 @@ export type Alert = {
   id: number;
   project_id: number;
   project: string;
-  origin: "api" | "website";
+  origin: string;
   signal: Signal;
   opened: number;
   acknowledged: number | null;
@@ -52,7 +53,7 @@ export type Incident = Alert & {
   notes: { at: number; text: string }[];
 };
 const title = (i: Alert) => labels[i.signal];
-const source = (i: Alert) => (i.origin === "api" ? "Ingest API" : "Website");
+const source = (i: Alert) => providerName(i.origin);
 const units = {
   latency_ms: " ms",
   cpu_pct: "%",
