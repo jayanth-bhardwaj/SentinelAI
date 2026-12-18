@@ -178,20 +178,21 @@ def verify(url):
 def store_check(db, p, metrics, at):
     from secrets import token_hex
 
+    from .alerts import evaluate
     from .database import Observation
     from .projects import trim
 
-    db.add(
-        Observation(
-            project_id=p.id,
-            event_key=token_hex(32),
-            observed=at,
-            received=at,
-            origin="website",
-            metrics=metrics,
-        )
+    reading = Observation(
+        project_id=p.id,
+        event_key=token_hex(32),
+        observed=at,
+        received=at,
+        origin="website",
+        metrics=metrics,
     )
+    db.add(reading)
     db.flush()
+    evaluate(db, p, reading)
     trim(db, p.id)
 
 

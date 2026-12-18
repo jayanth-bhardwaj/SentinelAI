@@ -30,6 +30,7 @@ export type Run = {
 };
 export type Snapshot = {
   projects: Project[];
+  notifications?: import("./Incidents").Alert[];
   at: number;
   services: Service[];
   series: Reading[];

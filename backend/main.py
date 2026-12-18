@@ -17,7 +17,7 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import projects, websites
+from . import alerts, projects, websites
 from .database import ROOT, Audit, Login, Run, User, sessions
 from .simulator import Scenario, sample, snapshot
 
@@ -262,6 +262,7 @@ def read_snapshot(user: User, db: Session, minutes: int):
         return {
             "at": at,
             "projects": projects.list_projects(db, user),
+            "notifications": alerts.feed(db, user),
             "events": events,
             "series": [],
             "services": [],
@@ -331,6 +332,16 @@ def create_project(body: projects.NewProject, user: Actor, db: DB):
     if body.website:
         limit_attempts(("website", user.id))
     return projects.create(db, user, body)
+
+
+@app.post("/api/projects/{pid}/rules")
+def configure_rules(pid: int, body: alerts.Rules, user: Actor, db: DB):
+    return alerts.configure(db, projects.owned(db, user, pid, True), body)
+
+
+@app.post("/api/projects/{pid}/incidents/{iid}")
+def update_incident(pid: int, iid: int, body: alerts.Action, user: Actor, db: DB):
+    return alerts.update(db, projects.owned(db, user, pid, True), iid, body)
 
 
 @app.post("/api/projects/{pid}/monitor")

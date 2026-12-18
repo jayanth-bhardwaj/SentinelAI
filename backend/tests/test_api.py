@@ -467,3 +467,152 @@ def test_website_connect_existing(engine, monkeypatch):
     assert a.post(path + "/monitor", json=cmd).is_success
     assert a.get(path).json()["readings"][0]["status"] == 503
     assert a.post(path + "/monitor", json=cmd).status_code == 409
+
+
+def alert_project(a):
+    p = a.post("/api/projects", json={"name": "Checkout", "kind": "api"}).json()
+    path = f"/api/projects/{p['id']}"
+    key = a.post(path + "/key").json()["key"]
+
+    def send(eid, **metrics):
+        r = a.post(
+            "/api/ingest",
+            headers={"Authorization": "Bearer " + key},
+            json={"event_id": str(eid), **metrics},
+        )
+        assert r.is_success, r.text
+        return r.json()["accepted"]
+
+    return path, send
+
+
+def test_live_incident_lifecycle(engine):
+    import time
+
+    from backend.database import Incident
+
+    a, b = member(), member()
+    path, send = alert_project(a)
+
+    def incidents():
+        return a.get(path).json()["incidents"]
+
+    assert a.post(
+        path + "/import", json={"records": [{"status": 500}, {"status": 501}]}
+    ).is_success
+    now = int(time.time())
+    send(1, status=503, timestamp=now - 700)
+    send(2, status=503, timestamp=now - 5)
+    assert send(2, status=503) == 0
+    assert incidents() == []
+    send(3, status=500, timestamp=now - 3)
+    (i,) = incidents()
+    assert i["hits"] == 2 and i["unread"] and i["severity"] == "Critical"
+    route = path + "/incidents/" + str(i["id"])
+    assert b.post(route, json={"action": "read"}).status_code == 404
+    assert not b.post("/api/workspace", json={}).json()["notifications"]
+    assert a.post(route, json={"action": "acknowledge"}).is_success
+    assert a.post(route, json={"action": "note", "note": "Checking deploy"}).is_success
+    send(4, status=200, timestamp=now - 6)
+    send(5, status=200)
+    send(6, memory_pct=5)
+    (i,) = incidents()
+    assert i["status"] == "Acknowledged" and not i["unread"]
+    send(7, status=500)
+    send(8, status=200)
+    assert incidents()[0]["hits"] == 3
+    send(9, status=200)
+    (i,) = incidents()
+    assert (
+        i["status"] == "Recovered"
+        and i["unread"]
+        and i["notes"][0]["text"] == "Checking deploy"
+    )
+    assert i["evidence"]["recovery"]["value"] == "HTTP 200"
+    assert a.post(route, json={"action": "acknowledge"}).status_code == 409
+    assert a.post(route, json={"action": "read"}).is_success
+    assert not a.post("/api/workspace", json={}).json()["notifications"][0]["unread"]
+    send(10, status=500)
+    send(11, status=500)
+    assert len(incidents()) == 2
+    assert a.delete(path).is_success
+    with Session(engine) as db:
+        assert db.scalar(select(Incident)) is None
+
+
+def test_alert_thresholds_and_dismissal(engine):
+    a, b = member(), member()
+    path, send = alert_project(a)
+    rules = a.get(path).json()["rules"]
+    assert b.post(path + "/rules", json=rules).status_code == 404
+    for bad in [
+        {"consecutive": 0},
+        {"value": "oops"},
+        {"cpu_pct": 101},
+        {"latency_ms": -4},
+    ]:
+        assert a.post(path + "/rules", json=bad).status_code == 422
+    rules.update(
+        consecutive=1, value=0, latency_ms=500, failures=False, memory_pct=None
+    )
+    assert a.post(path + "/rules", json=rules).is_success
+    send(1, latency_ms=500, cpu_pct=92, memory_pct=100, status=500, value=0)
+    items = a.get(path).json()["incidents"]
+    assert {i["signal"] for i in items} == {"latency_ms", "cpu_pct", "value"}
+    route = (
+        path
+        + "/incidents/"
+        + str(next(i["id"] for i in items if i["signal"] == "cpu_pct"))
+    )
+    assert a.post(route, json={"action": "dismiss"}).status_code == 422
+    assert a.post(
+        route, json={"action": "dismiss", "note": "Intentional load test"}
+    ).is_success
+    rules["latency_ms"] = 1000
+    assert a.post(path + "/rules", json=rules).is_success
+    send(2, latency_ms=600, value=-1)
+    send(3, latency_ms=600, value=-1)
+    items = a.get(path).json()["incidents"]
+    assert {i["signal"]: i["status"] for i in items} == {
+        "latency_ms": "Open",
+        "cpu_pct": "Dismissed",
+        "value": "Recovered",
+    }
+    assert items[0]["evidence"]["threshold"] == 500
+
+
+def test_website_incidents_independent_from_ingest(engine, monkeypatch):
+    from backend import websites
+    from backend.database import Project
+
+    a = member()
+    path, send = alert_project(a)
+    outcomes = iter(
+        [
+            {"status": 503},
+            {"level": "error", "reason": "timeout"},
+            {"status": 200},
+            {"status": 200},
+        ]
+    )
+    monkeypatch.setattr(websites, "measure", lambda url: next(outcomes))
+    assert a.post(
+        path + "/monitor",
+        json={
+            "action": "connect",
+            "website": {"url": "example.org", "authorized": True},
+        },
+    ).is_success
+
+    def check():
+        with Session(engine) as db:
+            db.scalar(select(Project)).next_check = 0
+            db.commit()
+        assert websites.record_due(engine)
+        return a.get(path).json()["incidents"][0]
+
+    assert check()["evidence"]["first"]["value"] == "timeout"
+    send(1, status=200)
+    send(2, status=200)
+    assert check()["status"] == "Open"
+    assert check()["status"] == "Recovered"

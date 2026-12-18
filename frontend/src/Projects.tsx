@@ -1,4 +1,12 @@
 import {
+  AlertInbox,
+  Incidents,
+  useNotifications,
+  type Alert,
+  type Rules,
+  type Incident,
+} from "./Incidents";
+import {
   WebsitePanel,
   WebsiteFields,
   failure,
@@ -14,6 +22,10 @@ import {
   type ReactNode,
 } from "react";
 import {
+  Bell,
+  BellRing,
+  X,
+  CircleAlert,
   ArrowLeft,
   ArrowRight,
   Check,
@@ -72,9 +84,22 @@ type Entry = Reading & {
   reason?: string;
   timestamp?: number;
 };
-type History = { project: Project; readings: Entry[]; now: number };
-const views = ["Overview", "Readings", "Connect", "Settings"] as const;
-type View = (typeof views)[number];
+type History = {
+  project: Project;
+  readings: Entry[];
+  now: number;
+  rules: Rules;
+  incidents: Incident[];
+  notifications: Alert[];
+};
+const views = [
+  "Overview",
+  "Incidents",
+  "Readings",
+  "Connect",
+  "Settings",
+] as const;
+type View = (typeof views)[number] | "Inbox";
 const preview = location.hostname.endsWith(".preview.chatgpt.site");
 const fmt = (value: number) =>
   value.toLocaleString("en-US", { maximumFractionDigits: 2 });
@@ -730,6 +755,13 @@ export function Projects({
     [notice, tell] = useState("");
   const [confirm, ask] = useState<"delete" | "issue" | "revoke" | null>(null);
   const serial = useRef(0);
+  const [focusIncident, focus] = useState<number>();
+  const feed = space.notifications || [];
+  const unread = feed.filter((i) => i.unread).length;
+  const notices = useNotifications(feed);
+  const active = feed.filter(
+    (i) => !i.ended && (!current || i.project_id === current.id),
+  );
   const user = space.profile;
   const canWrite = user.role !== "Viewer";
   const p = history?.project.id === current?.id ? history?.project : current;
@@ -746,11 +778,23 @@ export function Projects({
   }
   function go(project?: Project, next: View = "Overview") {
     serial.current++;
+    focus(undefined);
     clear();
-    read(undefined);
+    if (!project || project.id !== current?.id) read(undefined);
+    else void refresh();
     select(project);
     change(next);
     window.scrollTo(0, 0);
+  }
+  function openAlert(item: Alert) {
+    const project = space.projects.find((pr) => pr.id === item.project_id);
+    notices.hide();
+    if (!project) {
+      go(undefined, "Inbox");
+      return;
+    }
+    go(project, "Incidents");
+    focus(item.id);
   }
   function start(kind: Kind | "file", url = "") {
     prefill(url);
@@ -765,6 +809,7 @@ export function Projects({
         const next = await api<History>("projects/" + current.id);
         if (id !== serial.current) return;
         read(next);
+        setSpace((s) => ({ ...s, notifications: next.notifications }));
       } else {
         const next = await loadWorkspace();
         if (id !== serial.current) return;
@@ -785,13 +830,13 @@ export function Projects({
   useEffect(() => {
     refresh();
     const timer = setInterval(() => {
-      if (!document.hidden) refresh();
+      if (!document.hidden || notices.desktop) refresh();
     }, 10000);
     return () => {
       serial.current++;
       clearInterval(timer);
     };
-  }, [current?.id, audit]);
+  }, [current?.id, audit, notices.desktop]);
   async function run(fn: () => Promise<void>) {
     wait(true);
     fail("");
@@ -909,9 +954,11 @@ export function Projects({
     ? "Setup"
     : audit
       ? "Audit log"
-      : p
-        ? p.name
-        : "Projects";
+      : view === "Inbox"
+        ? "Alert inbox"
+        : p
+          ? p.name
+          : "Projects";
   const fileButton = (
     <button disabled={busy} className="primary" onClick={() => start("file")}>
       <UploadCloud size={16} />
@@ -920,6 +967,17 @@ export function Projects({
   );
   return (
     <div className={"shell professional " + (menu ? "expanded" : "")}>
+      {notices.toast && (
+        <div className="incident-toast flex" role="status">
+          <button onClick={() => openAlert(notices.toast!)}>
+            <BellRing size={18} />
+            {notices.toast.status} · {notices.toast.project} · View incident
+          </button>
+          <button aria-label="Hide notification" onClick={notices.hide}>
+            <X size={16} />
+          </button>
+        </div>
+      )}
       {menu && (
         <button
           className="shade"
@@ -932,11 +990,21 @@ export function Projects({
         <nav>
           <h3>Workspace</h3>
           <button
-            className={!current && !setup && !audit ? "selected" : ""}
+            className={
+              !current && !setup && !audit && view !== "Inbox" ? "selected" : ""
+            }
             onClick={() => go()}
           >
             <FolderKanban size={18} />
             Projects
+          </button>
+          <button
+            className={view === "Inbox" && !audit ? "selected" : ""}
+            onClick={() => go(undefined, "Inbox")}
+          >
+            <Bell size={18} />
+            Alert inbox{" "}
+            {unread > 0 && <b className="incident-count">{unread}</b>}
           </button>
           <button
             className={audit ? "selected" : ""}
@@ -1015,6 +1083,14 @@ export function Projects({
                 {status}
               </span>
             )}
+            <button
+              title="Alert inbox"
+              aria-label={"Notifications · " + unread + " unread"}
+              onClick={() => go(undefined, "Inbox")}
+            >
+              <Bell size={17} />
+              {unread > 0 && <b className="incident-count">{unread}</b>}
+            </button>
             <button title="Refresh" aria-label="Refresh" onClick={refresh}>
               <RefreshCw size={16} />
             </button>
@@ -1055,6 +1131,8 @@ export function Projects({
                 </div>
               ))}
             </article>
+          ) : view === "Inbox" ? (
+            <AlertInbox items={feed} open={openAlert} notifications={notices} />
           ) : !p ? (
             <>
               <div className="between heading">
@@ -1072,6 +1150,17 @@ export function Projects({
                 </div>
                 {canWrite && space.projects.length > 0 && fileButton}
               </div>
+              {!!active.length && (
+                <button
+                  className="incident-banner"
+                  onClick={() => go(undefined, "Inbox")}
+                >
+                  <CircleAlert size={18} />
+                  {active.length} active incident
+                  {active.length === 1 ? "" : "s"} · Review alerts
+                  <ChevronRight size={16} />
+                </button>
+              )}
               {space.projects.length > 0 && (
                 <div className="project-list">
                   {space.projects.map((pr) => {
@@ -1176,6 +1265,39 @@ export function Projects({
                   </button>
                 ))}
               </div>
+              {view === "Overview" && !!active.length && (
+                <button
+                  className="incident-banner"
+                  onClick={() => change("Incidents")}
+                >
+                  <CircleAlert size={18} />
+                  {active.length} active incident
+                  {active.length === 1 ? "" : "s"} · Investigate
+                  <ChevronRight size={16} />
+                </button>
+              )}
+              {view === "Incidents" &&
+                (history ? (
+                  <Incidents
+                    key={p.id + "-" + focusIncident}
+                    project={p}
+                    items={history.incidents}
+                    rules={history.rules}
+                    initial={focusIncident}
+                    busy={busy}
+                    canWrite={canWrite}
+                    save={(path, data, done) =>
+                      run(async () => {
+                        await api("projects/" + p.id + "/" + path, data);
+                        done?.();
+                        if (path === "rules") tell("Alert rules saved");
+                        await refresh();
+                      })
+                    }
+                  />
+                ) : (
+                  <p>Loading incidents…</p>
+                ))}
               {(view === "Connect" || (view === "Overview" && p.website)) &&
                 panel}
               {view === "Overview" && (
@@ -1285,8 +1407,8 @@ export function Projects({
                   </p>
                   <p>
                     Deleting the project stops its checks, permanently removes
-                    all its readings and disables the key. The account audit
-                    trail is preserved.
+                    all its readings, incidents and notes, and disables the key.
+                    The account audit trail is preserved.
                   </p>
                   <button
                     disabled={busy || !canWrite}

@@ -5,6 +5,8 @@ Intelligent Cloud Operations & Security Platform
 
 Create an account and type a task to see suggestions as you go. Enter an authorized public HTTPS address to verify it, record the first check and open a dashboard that updates automatically. SentinelAI suggests suitable measurements, inspects supported files locally and explains how to supply missing data. Save approved readings to a private project, review measurements and errors, or connect a reporting service using a project-specific ingest key.
 
+Open a project's **Incidents** tab to adjust alert thresholds. The **Alert inbox** brings live failures, slow responses and resource alerts together. Review the readings, acknowledge the issue and follow recovery across checks.
+
 [Monitoring guide and API contract](docs/monitoring.md)
 
 Website checks run every minute while the server is awake. The private preview can sleep. File imports also work in the preview. External agents require a reachable installation. **Explore demo workspace** opens a separate synthetic lab. Demo data cannot enter a registered project.
@@ -42,6 +44,8 @@ Sign-in is the default. Usernames accept 3–32 ASCII letters, digits, underscor
 - Run `python frontend/tests/embedded.py` against the same development instance for the cross-site iframe regression test. This uses a loopback parent page and checks sign-in, an interrupted first request, polling, reload and logout.
 
 - Run `python frontend/tests/projects.py` to check project setup, collection of real HTTP measurements from the local test server, mapping, import, duplicate handling, ingest keys and project deletion.
+
+- Run `python frontend/tests/incidents.py` on a disposable development instance to verify the live ingest and recovery flow. The test substitutes the desktop notification API so no system popups are sent.
 
 ## Project documents
 

@@ -96,6 +96,8 @@ class Project(Base):
     key_digest: Mapped[str | None] = mapped_column(String(64), unique=True)
     website: Mapped[str | None] = mapped_column(String(512))
     next_check: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    alert_rules: Mapped[dict | None] = mapped_column(JSON)
+    alert_state: Mapped[dict | None] = mapped_column(JSON)
 
 
 class Observation(Base):
@@ -113,3 +115,23 @@ class Observation(Base):
     observed: Mapped[int | None] = mapped_column(BigInteger)
     origin: Mapped[str] = mapped_column(String(10))
     metrics: Mapped[dict] = mapped_column(JSON)
+
+
+class Incident(Base):
+    __tablename__ = "incidents"
+    __table_args__ = (Index("ix_incident_project_active", "project_id", "ended"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE")
+    )
+    origin: Mapped[str] = mapped_column(String(10))
+    signal: Mapped[str] = mapped_column(String(24))
+    severity: Mapped[str] = mapped_column(String(12))
+    opened: Mapped[int] = mapped_column(BigInteger)
+    acknowledged: Mapped[int | None] = mapped_column(BigInteger)
+    ended: Mapped[int | None] = mapped_column(BigInteger)
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    unread: Mapped[bool] = mapped_column(default=True)
+    hits: Mapped[int] = mapped_column(default=1)
+    evidence: Mapped[dict] = mapped_column(JSON)
+    notes: Mapped[list] = mapped_column(JSON, default=list)

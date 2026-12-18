@@ -11,8 +11,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
-from . import websites
-from .database import Audit, Observation, Project
+from . import alerts, websites
+from .alerts import audit as record
+from .database import Incident, Observation, Project
 
 
 class Payload(BaseModel):
@@ -119,6 +120,9 @@ def history(db, user, pid):
     )
     return {
         "project": describe(project),
+        "rules": alerts.rules(project),
+        "incidents": alerts.feed(db, user, pid),
+        "notifications": alerts.feed(db, user),
         "readings": [
             {
                 "id": r.id,
@@ -131,16 +135,6 @@ def history(db, user, pid):
         ],
         "now": int(time.time()),
     }
-
-
-def record(db, p, action):
-    db.add(
-        Audit(
-            user_id=p.owner_id,
-            at=int(time.time()),
-            action=f"{action} · Project #{p.id}",
-        )
-    )
 
 
 def fingerprint(data):
@@ -187,6 +181,9 @@ def save_readings(db, p, rows, origin):
         if origin == "file":
             record(db, p, f"Imported {len(pending)} readings")
         db.flush()
+        if origin == "api":
+            for reading in pending.values():
+                alerts.evaluate(db, p, reading)
         trim(db, p.id)
     return {"accepted": len(pending), "duplicates": len(rows) - len(pending)}
 
@@ -283,6 +280,7 @@ def remove(db, user, pid):
     record(db, p, "Deleted")
     # Keep deletion atomic even on SQLite installations without FK enforcement.
     db.execute(delete(Observation).where(Observation.project_id == pid))
+    db.execute(delete(Incident).where(Incident.project_id == pid))
     db.delete(p)
     db.commit()
 

@@ -24,6 +24,27 @@ Response time includes DNS, connection setup, network proxy overhead and respons
 
 When upgrading an existing installation, run `python -m alembic upgrade head` before starting the API. Keep FastAPI lifespan enabled. Direct connections use an address validated on each check. If HTTPS_PROXY is set, use only a trusted HTTP CONNECT proxy that enforces public destinations on resolution and adds no credentials. Restrict outbound access at the network boundary as well. Each API process limits website setup and controls to 12 requests per account per minute.
 
+## Alerts and incidents
+
+Open **Incidents → Edit rules** in a project. The default rules apply to new live readings as soon as the updated server starts. Changes apply to future triggers. Each active incident keeps its original threshold until recovery or dismissal.
+
+| Signal | Default trigger | Severity |
+|---|---|---|
+| Failure | HTTP 400 or higher, a failed website request, or an error or critical event | Critical |
+| Response time | At least 2,000 ms | Warning |
+| CPU or memory | At least 90% for the corresponding metric | Warning |
+| Custom measurement | Disabled until you set a numeric threshold | Warning |
+
+The default trigger is two consecutive breaches, configurable from one to five. Blanking a numeric field turns off new alerts for that metric. Each project tracks website and ingest API readings independently. Use a separate project for each monitored service. The ingest API treats all producers using the same project key as one stream.
+
+- Only new live readings with the relevant metric count. File imports, retries with the same retained event ID, older out-of-order samples, future samples and readings over five minutes old cannot trigger or clear an incident. Equal timestamps use arrival order. A gap over five minutes resets a partial streak. Choose a reporting interval below five minutes.
+- A breach opens one incident per signal and source once the trigger count is reached. Repeated breaches update the evidence. Missing data never counts as healthy. Two consecutive healthy samples for that signal and source close the incident as **Recovered**. Lack of data alone does not trigger an outage alert.
+- **Alert inbox** lists all active incidents and 50 recent closures. The project tab includes 100 recent closures, evidence and notes. The owner can mark notifications read, acknowledge active incidents, record notes or dismiss with a reason. Dismissal is separate from verified recovery. Fresh breaches can open a new incident. Do not include secrets or personal data in notes.
+- The server records incident updates while running, including when the browser is closed. The dashboard polls every ten seconds. **Enable desktop alerts** is optional for the current tab, subject to browser permission, background throttling and tab lifetime. Desktop alerts can expose project names on the device. There is no email, SMS or offline push delivery.
+- The workspace audit log records rule changes and incident actions. Deleting the project removes its incident history, evidence and notes. Audit summaries remain.
+
+The authenticated project GET returns `rules`, `incidents` and a workspace-wide `notifications` summary. POST the complete rules object to `/api/projects/{id}/rules`. POST an `action` of `read`, `acknowledge`, `note` or `dismiss` to `/api/projects/{id}/incidents/{incident_id}`. The last two actions require a `note` of up to 500 characters. Use the same session and X-Sentinel header as other project changes. Ingest keys cannot read or manage incidents.
+
 ## File import
 
 Use **Inspect a file** to review a CSV, TSV, JSON array of flat records, JSONL, NDJSON, LOG or TXT file. Limits are 2 MB, 1,000 rows and 80 selectable columns. Export a spreadsheet to CSV first. Code archives and documents are not runtime data. Keep credentials, personal data and confidential information out of the development preview.
