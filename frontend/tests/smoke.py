@@ -17,7 +17,11 @@ def test_console(browser, strip_cookies=None):
     def click(name):
         page.get_by_role("button", name=name, exact=True).click()
 
-    page.goto(os.getenv("SENTINEL_TEST_URL", "http://localhost:8100"))
+    url = os.getenv("SENTINEL_TEST_URL", "http://localhost:8100").rstrip("/")
+    page.goto(url)
+    expect(page.locator("h1")).to_have_text("Sign in")
+    expect(page.get_by_text("Explore demo workspace")).to_have_count(0)
+    page.goto(url + "/?demo=1")
     click("Explore demo workspace")
     expect(page.locator(".ring strong")).to_have_text("100%")
     click("Latency")

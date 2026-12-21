@@ -5,7 +5,7 @@ Sign in with a registered account. Each project belongs to one account. Type par
 | Work | What you can see | What to supply |
 |---|---|---|
 | Web app or API | Measured response times, HTTP results, failed checks | A safe health endpoint you are authorized to read, or exported HTTP observations |
-| Host | CPU and memory averages and time trends | Percentages from your host monitoring agent or the Python collector |
+| Host | CPU, memory, disk space and network throughput | Host measurements from the Python collector or ingest API |
 | Deployments | Outcomes and elapsed time | CI job records, with outcome mapped to level and duration in milliseconds |
 | Logs | Recognized severity and error counts | Structured events or text lines with supported severity labels |
 | Other work | A custom numeric metric, summary and history | A numeric field, the unit and ideally the time of observation |
@@ -69,6 +69,7 @@ Open **Incidents → Edit rules** in a project. The default rules apply to new l
 | Failure | HTTP 400 or higher, a failed website request, or an error or critical event | Critical |
 | Response time | At least 2,000 ms | Warning |
 | CPU or memory | At least 90% for the corresponding metric | Warning |
+| Disk, network in or network out | Disabled until you set individual thresholds | Warning |
 | Custom measurement | Disabled until you set a numeric threshold | Warning |
 
 The default trigger is two consecutive breaches, configurable from one to five. New GitHub connectors use one breach by default. Blanking a numeric field turns off new alerts for that metric. Each project tracks website and ingest API readings independently. Use a separate project for each monitored service. The ingest API treats all producers using the same project key as one stream.
@@ -89,6 +90,10 @@ Review the suggested mapping and units. Only the mapped numbers, approved severi
 
 The dashboard refreshes every ten seconds when visible and shows the latest 1,000 received records from a maximum of 10,000 per project. The error count includes HTTP status 400 and above, error and critical outcomes. An event with both is counted once. An API feed with no report in five minutes is labeled stale. Imported data is labeled separately. Projects can be permanently deleted under Settings. The account audit trail retains project IDs and action summaries.
 
+**Measurement history** shows a single source and metric at a time. The overview averages include all sources. The period filter uses the last hour, six hours, day or week ending at that series’ newest observation. A snapshot can be historical. No missing values are filled. Open **Readings** to filter event levels and review errors. A visible dashboard requests only new readings after the initial load and always refreshes incident state.
+
+Open **Settings** to change retention to 1,000, 5,000 or 10,000 readings per project. Choosing a lower limit requires confirmation and immediately removes excess readings and reviews in arrival order. An authenticated owner can POST `{"readings":5000,"confirm":true}` to `/api/projects/{id}/retention`. Raising the limit cannot restore deleted readings. The default remains 10,000.
+
 ## Collect measurements
 
 Download the Python collector from Connect. Run it where you have permission to monitor the target. It accepts HTTPS endpoints without credentials, fragments or query strings, plus loopback HTTP for local checks. It does not follow redirects. Use a safe read-only health endpoint. The collector only records status, response time and observation time, or an error outcome if the network fails.
@@ -105,11 +110,13 @@ python -m pip install psutil
 python sentinel_collector.py host --count 5 --interval 10 --out host.csv
 ```
 
+The collector measures CPU and total network traffic over a one-second sample at each interval. Rates are aggregate bytes per second across interfaces, including local and virtual traffic. Rates can miss traffic between samples. Counter resets or unavailable counters leave the affected measurement blank. Memory is the current percentage used. Disk usage covers the root filesystem or current drive by default. Supply `--volume /var` or another directory to measure its filesystem. The collector sends only the measurements, time and event ID. It skips filenames, packet contents, hostnames and IP addresses.
+
 Import the resulting file through the browser. Output files must have a new filename. Sampling runs on the machine that launches the collector and uses some resources there.
 
 ## Continuous reporting
 
-The Codex private preview requires browser authentication and is unsuitable for unattended agents. Deploy to a stable HTTPS origin accessible to the sender. Create the project and key on that same installation. The key is shown once. Keep it out of source, browser code, logs and command history. Set SENTINEL_KEY via a secret manager. Set SENTINEL_INGEST to the full HTTPS address ending in /api/ingest. Run the collector with `python sentinel_collector.py http --push --count 0 --interval 60` or replace http with host. Stop with Ctrl+C. It exits on failed delivery. Supervision and retries are the operator’s responsibility.
+The Codex private preview requires browser authentication and is unsuitable for unattended agents. Deploy to a stable HTTPS origin accessible to the sender. Create the project and key on that same installation. The key is shown once. Keep it out of source, browser code, logs and command history. Set SENTINEL_KEY via a secret manager. Set SENTINEL_INGEST to the full HTTPS address ending in /api/ingest. Run the collector with `python sentinel_collector.py http --push --count 0 --interval 60` or replace http with host. Stop with Ctrl+C. The host and HTTP collector retries transient network failures, HTTP 408, 429 and common temporary server errors with the same event ID. Finite jobs attempt each delivery up to three times. Continuous mode retries with delays of 2 to 60 seconds. While retrying, it holds one reading in memory and pauses sampling. Relaunching loses any undelivered sample. Invalid keys and unexpected responses stop the process. Use a process supervisor for unattended operation and monitor the last observation time. The separate provider connector has its own delivery behavior.
 
 For custom integrations send a JSON POST to /api/ingest with Authorization set to Bearer followed by a space and the project key. Requests are limited to 4 KiB. Use one stable event_id per measurement, reusing it for retries only. Omit timestamp to use server receipt time, or supply Unix seconds. Supply at least one measurement.
 
@@ -119,7 +126,8 @@ For custom integrations send a JSON POST to /api/ingest with Authorization set t
 | timestamp | Nonnegative integer, at most five minutes ahead |
 | status | HTTP status 100 through 599 |
 | latency_ms | Nonnegative number through 86,400,000 |
-| cpu_pct, memory_pct | Percentages from 0 through 100 |
+| cpu_pct, memory_pct, disk_pct | Percentages from 0 through 100 |
+| net_rx_bytes_s, net_tx_bytes_s | Incoming and outgoing bytes per second, from 0 through 10^15 |
 | level | ok, info, warning, error or critical |
 | value | Custom number from -10^15 to 10^15 |
 

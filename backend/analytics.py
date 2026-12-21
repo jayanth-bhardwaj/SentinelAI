@@ -11,20 +11,28 @@ from sqlalchemy import select
 
 from . import alerts
 from .database import Observation
+from .metrics import FEATURES, Metric
 
-FEATURES = ("latency_ms", "cpu_pct", "memory_pct", "value")
 MIN_HISTORY = 24
 HISTORY = 128
 BLOCK = 64
 MODEL = "Isolation Forest + median absolute deviation · v1"
 # Minimum scale in native units prevents measurement noise from triggering
 # on a perfectly flat series. 2% also bounds sensitivity on large baselines.
-FLOOR = {"latency_ms": 5, "cpu_pct": 1, "memory_pct": 1, "value": 1e-8}
+FLOOR = {
+    "latency_ms": 5,
+    "cpu_pct": 1,
+    "memory_pct": 1,
+    "disk_pct": 1,
+    "net_rx_bytes_s": 1024,
+    "net_tx_bytes_s": 1024,
+    "value": 1e-8,
+}
 
 
 class Review(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    metric: Literal["latency_ms", "cpu_pct", "memory_pct", "value"]
+    metric: Metric
     verdict: Literal["confirmed", "expected", "unreviewed"]
 
 

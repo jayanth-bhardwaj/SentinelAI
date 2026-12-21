@@ -1,13 +1,13 @@
 """Read-only project investigation. The model cannot query SQL or emit arbitrary claims."""
 
 import re
-from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import model
-from .analytics import FEATURES, MIN_HISTORY
+from .analytics import MIN_HISTORY
+from .metrics import FEATURES, Metric
 
 
 class Question(BaseModel):
@@ -15,7 +15,7 @@ class Question(BaseModel):
     question: str = Field(min_length=1, max_length=500)
     incident: int | None = Field(None, gt=0)
     reading: int | None = Field(None, gt=0)
-    metric: Literal["latency_ms", "cpu_pct", "memory_pct", "value"] | None = None
+    metric: Metric | None = None
 
 
 TOPICS = {
@@ -26,6 +26,9 @@ TOPICS = {
     "latency_ms": "Response times or slow requests",
     "cpu_pct": "Processor utilization",
     "memory_pct": "Memory consumption",
+    "disk_pct": "Disk space used",
+    "net_rx_bytes_s": "Incoming traffic",
+    "net_tx_bytes_s": "Outgoing traffic",
     "value": "Custom value or run duration",
     "other": "Outside service monitoring",
 }
@@ -33,6 +36,9 @@ LABEL = {
     "latency_ms": "Latency",
     "cpu_pct": "CPU",
     "memory_pct": "Memory",
+    "disk_pct": "Disk usage",
+    "net_rx_bytes_s": "Network received",
+    "net_tx_bytes_s": "Network sent",
     "value": "Custom value",
     "failures": "Failed check",
 }
@@ -40,6 +46,9 @@ UNITS = {
     "latency_ms": " ms",
     "cpu_pct": "%",
     "memory_pct": "%",
+    "disk_pct": "%",
+    "net_rx_bytes_s": " B/s",
+    "net_tx_bytes_s": " B/s",
     "value": "",
     "failures": "",
 }
@@ -55,6 +64,18 @@ STEPS = {
     "memory_pct": {
         "trend": "Check whether memory returns to its earlier range after load falls.",
         "capacity": "Compare the process working set with the host or container memory limit.",
+    },
+    "disk_pct": {
+        "growth": "Compare disk usage with recent log growth, backups and retention schedules.",
+        "capacity": "Check free space on the monitored volume and review its growth trend.",
+    },
+    "net_rx_bytes_s": {
+        "load": "Compare inbound traffic with request volume and scheduled downloads.",
+        "interface": "Check interface counters and compare the same sampling interval.",
+    },
+    "net_tx_bytes_s": {
+        "load": "Compare outbound traffic with scheduled exports and backup jobs.",
+        "interface": "Review the reporting host’s network throughput and interface capacity.",
     },
     "value": {
         "units": "Verify the measurement units and compare the same operating period.",
@@ -80,6 +101,10 @@ def keyword(query):
     for key, pattern in [
         ("cpu_pct", r"\b(cpu|processor)\b"),
         ("memory_pct", r"\b(memory|ram)\b"),
+        ("disk_pct", r"\b(disk|storage|filesystem|volume)\b"),
+        ("net_rx_bytes_s", r"\b(received|incoming|inbound|ingress|download|rx)\b"),
+        ("net_tx_bytes_s", r"\b(sent|outgoing|outbound|egress|upload|tx)\b"),
+        ("value", r"how long.*\b(jobs?|workflows?|builds?|runs?)\b"),
         ("latency_ms", r"latency|slow|response time"),
         ("value", r"custom|duration"),
         ("incidents", r"incident|recover|acknowledg"),
@@ -169,7 +194,7 @@ def investigate(query, rows, incidents, analysis, metric_name):
     if topic == "other":
         return answer(
             "I can investigate this project’s monitoring data.",
-            "Ask about latency, CPU, memory, unusual readings, failures or an incident number.",
+            "Ask about latency, CPU, memory, disk, inbound or outbound traffic, unusual readings, failures or an incident number.",
             "I cannot inspect other accounts or change your services.",
         )
     if topic == "overview" and not active and any(failure(r) for r in rows[:10]):

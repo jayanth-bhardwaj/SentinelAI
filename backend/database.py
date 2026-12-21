@@ -96,6 +96,7 @@ class Project(Base):
     key_digest: Mapped[str | None] = mapped_column(String(64), unique=True)
     website: Mapped[str | None] = mapped_column(String(512))
     next_check: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    retention: Mapped[int] = mapped_column(default=10000, server_default="10000")
     alert_rules: Mapped[dict | None] = mapped_column(JSON)
     alert_state: Mapped[dict | None] = mapped_column(JSON)
     connector: Mapped[dict | None] = mapped_column(JSON)

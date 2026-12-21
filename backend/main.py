@@ -23,6 +23,7 @@ from .simulator import Scenario, sample, snapshot
 
 app = FastAPI(title="SentinelAI", version="0.1.0", lifespan=websites.lifespan)
 DB = Annotated[Session, Depends(sessions)]
+DEMO_ENABLED = os.getenv("SENTINEL_DEMO", "false").lower() == "true"
 SECURE = os.getenv("COOKIE_SECURE", "true").lower() == "true"
 COOKIE = "__Host-sentinel" if SECURE else "sentinel"
 PROBE = COOKIE + "-probe"
@@ -99,7 +100,7 @@ def current(request: Request, db: DB):
         .join(Login)
         .where(Login.digest == digest(request), Login.expires > now())
     )
-    if not user:
+    if not user or (user.demo and not DEMO_ENABLED):
         raise HTTPException(
             401, {"code": "session_required", "message": "Sign in to continue."}
         )
@@ -207,8 +208,15 @@ def me(user: Actor):
     return profile(user)
 
 
+@app.get("/api/demo")
+def demo_status():
+    return {"enabled": DEMO_ENABLED}
+
+
 @app.post("/api/demo", dependencies=[Depends(throttle)])
 def demo(request: Request, response: Response, db: DB):
+    if not DEMO_ENABLED:
+        raise HTTPException(404, "Demo unavailable.")
     user = User(username="demo:" + token_urlsafe(16), role="Analyst", demo=True)
     db.add(user)
     db.flush()
@@ -479,8 +487,18 @@ def monitor_project(pid: int, body: projects.Monitor, user: Actor, db: DB):
 
 
 @app.get("/api/projects/{pid}")
-def project_readings(pid: int, user: Actor, db: DB):
-    return projects.history(db, user, pid)
+def project_readings(
+    pid: int,
+    user: Actor,
+    db: DB,
+    after: Annotated[int, Query(ge=0, le=9007199254740991)] = 0,
+):
+    return projects.history(db, user, pid, after)
+
+
+@app.post("/api/projects/{pid}/retention")
+def change_retention(pid: int, body: projects.Retention, user: Actor, db: DB):
+    return projects.set_retention(db, projects.owned(db, user, pid, True), body)
 
 
 @app.post("/api/projects/{pid}/import")

@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import defer
 
 from .database import Audit, Incident, Project
+from .metrics import FEATURES
 
 LIVE = {"website", "api", "aws", "github", "docker"}
 FRESH_SECONDS = 300
@@ -21,6 +22,9 @@ class Rules(BaseModel):
     latency_ms: float | None = Field(default=2000, gt=0, le=86400000)
     cpu_pct: float | None = Field(default=90, gt=0, le=100)
     memory_pct: float | None = Field(default=90, gt=0, le=100)
+    disk_pct: float | None = Field(default=None, gt=0, le=100)
+    net_rx_bytes_s: float | None = Field(default=None, gt=0, le=1e15)
+    net_tx_bytes_s: float | None = Field(default=None, gt=0, le=1e15)
     value: float | None = Field(default=None, ge=-1e15, le=1e15)
     consecutive: int = Field(default=2, ge=1, le=5)
 
@@ -32,7 +36,7 @@ class Action(BaseModel):
 
 
 def rules(project):
-    return project.alert_rules or Rules().model_dump()
+    return {**Rules().model_dump(), **(project.alert_rules or {})}
 
 
 def audit(db, p, action):
@@ -76,7 +80,7 @@ def signals(metrics):
         if "status" in metrics:
             description = f"HTTP {metrics['status']} {description}".strip()
         yield "failures", description, failed
-    for signal in ("latency_ms", "cpu_pct", "memory_pct", "value"):
+    for signal in FEATURES:
         if signal in metrics:
             yield signal, metrics[signal], None
 

@@ -7,7 +7,30 @@ export const signals = {
   level: "Severity or result",
   cpu_pct: "CPU (%)",
   memory_pct: "Memory (%)",
+  disk_pct: "Disk (%)",
+  net_rx_bytes_s: "Network in (B/s)",
+  net_tx_bytes_s: "Network out (B/s)",
   value: "Custom number",
+};
+export const metrics = [
+  "latency_ms",
+  "cpu_pct",
+  "memory_pct",
+  "disk_pct",
+  "net_rx_bytes_s",
+  "net_tx_bytes_s",
+  "value",
+] as const;
+export type Metric = (typeof metrics)[number];
+export const units = {
+  latency_ms: " ms",
+  cpu_pct: "%",
+  memory_pct: "%",
+  disk_pct: "%",
+  net_rx_bytes_s: " B/s",
+  net_tx_bytes_s: " B/s",
+  value: "",
+  failures: "",
 };
 export type Field = keyof typeof signals;
 export type Mapping = Partial<Record<Field, string>>;
@@ -66,6 +89,9 @@ const aliases: Record<Field, string[]> = {
     "mempercent",
     "ramusage",
   ],
+  disk_pct: ["diskpct", "diskusagepercent", "diskpercent", "diskusedpct"],
+  net_rx_bytes_s: ["netrxbytess", "networkinbs", "bytesreceivedpersecond"],
+  net_tx_bytes_s: ["nettxbytess", "networkoutbs", "bytessentpersecond"],
   value: ["value", "count", "amount"],
 };
 const fields = Object.keys(signals) as Field[];
@@ -127,6 +153,7 @@ function parseField(key: Field, raw: unknown): number | string | undefined {
   )
     return;
   if (key === "status" && (!Number.isInteger(n) || n < 100 || n > 599)) return;
+  if (key.startsWith("net_") && n < 0) return;
   if (key === "latency_ms" && (n < 0 || n > 86400000)) return;
   if (key.endsWith("_pct") && (n < 0 || n > 100)) return;
   return n;

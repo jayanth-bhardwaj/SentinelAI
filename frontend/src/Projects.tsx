@@ -63,6 +63,7 @@ import {
 import {
   inspect,
   projectRows,
+  metrics,
   signals,
   type Scan,
   type Reading,
@@ -114,8 +115,11 @@ const hasResult = (r: Reading) => r.status != null || r.level != null;
 const names = (r: Reading, p: Project) =>
   fields
     .filter((k) => k !== "timestamp" && r[k] != null)
-    .map((k) => (k === "value" ? p.metric_name : signals[k]) + " · " + r[k])
-    .join("     ");
+    .map((k) => (
+      <span key={k} className="observation-field">
+        {(k === "value" ? p.metric_name : signals[k]) + " · " + r[k]}
+      </span>
+    ));
 function CopyBox({ value }: { value: string }) {
   const [label, set] = useState("Copy");
   return (
@@ -206,7 +210,11 @@ function Importer({
         pick(
           result.mapping.status
             ? "api"
-            : result.mapping.cpu_pct || result.mapping.memory_pct
+            : result.mapping.cpu_pct ||
+                result.mapping.memory_pct ||
+                result.mapping.disk_pct ||
+                result.mapping.net_rx_bytes_s ||
+                result.mapping.net_tx_bytes_s
               ? "server"
               : result.mapping.value
                 ? "other"
@@ -291,6 +299,13 @@ function Importer({
               {active.includes("latency_ms") && <span>Response times</span>}
               {active.includes("cpu_pct") && <span>CPU usage</span>}
               {active.includes("memory_pct") && <span>Memory usage</span>}
+              {active.includes("disk_pct") && <span>Disk usage</span>}
+              {active.includes("net_rx_bytes_s") && (
+                <span>Incoming traffic</span>
+              )}
+              {active.includes("net_tx_bytes_s") && (
+                <span>Outgoing traffic</span>
+              )}
               {active.includes("value") && <span>Numeric summary</span>}
               {active.includes("timestamp") && <span>Dated history</span>}
             </div>
@@ -464,14 +479,43 @@ function Importer({
 }
 function Readings({ rows, p }: { rows: Entry[]; p: Project }) {
   const [errors, filter] = useState(false);
-  const list = errors ? rows.filter(isError) : rows;
+  const [severity, chooseLevel] = useState("");
+  const levels = [
+    ...new Set(rows.map((r) => r.level).filter((v): v is string => !!v)),
+  ];
+  const list = rows.filter(
+    (r) => (!errors || isError(r)) && (!severity || r.level === severity),
+  );
   return (
     <article className="card readings">
       <div className="between">
         <h2>
           Readings <span className="count">{list.length}</span>
         </h2>
-        <button className="link" onClick={() => filter(!errors)}>
+        {levels.length > 0 && (
+          <select
+            aria-label="Event level"
+            value={severity}
+            onChange={(e) => {
+              chooseLevel(e.target.value);
+              filter(false);
+            }}
+          >
+            <option value="">All levels</option>
+            {levels.map((level) => (
+              <option value={level} key={level}>
+                {level} ({rows.filter((r) => r.level === level).length})
+              </option>
+            ))}
+          </select>
+        )}
+        <button
+          className="link"
+          onClick={() => {
+            chooseLevel("");
+            filter(!errors);
+          }}
+        >
           {errors ? "Show all" : "Errors only"}
         </button>
       </div>
@@ -513,16 +557,28 @@ function Readings({ rows, p }: { rows: Entry[]; p: Project }) {
 }
 
 function Metrics({ rows, project: p }: { rows: Entry[]; project: Project }) {
-  const numeric = (
-    ["latency_ms", "cpu_pct", "memory_pct", "value"] as const
-  ).filter((k) => rows.some((r) => r[k] != null));
+  const numeric = metrics.filter((k) => rows.some((r) => r[k] != null));
   const [selected, choose] = useState<Field>();
   const key = numeric.find((k) => k === selected) || numeric[0];
   const measured = rows.filter(hasResult),
     failed = measured.filter(isError).length;
-  const dated = rows
+  const [origin, source] = useState("");
+  const [windowSeconds, period] = useState(0);
+  const ordered = rows
     .filter((r) => r.timestamp != null && r[key] != null)
     .sort((a, b) => a.timestamp! - b.timestamp! || a.id - b.id);
+  const origins = [...new Set(ordered.map((r) => r.origin))];
+  const liveOrigin = [...ordered]
+    .reverse()
+    .find((r) => r.origin !== "file" && !r.origin.endsWith("-log"))?.origin;
+  const current = origins.includes(origin)
+    ? origin
+    : (liveOrigin ?? ordered.at(-1)?.origin);
+  const series = ordered.filter((r) => r.origin === current);
+  const endAt = series.at(-1)?.timestamp ?? 0;
+  const dated = windowSeconds
+    ? series.filter((r) => r.timestamp! >= endAt - windowSeconds)
+    : series;
   const vals = dated.map((r) => Number(r[key]));
   const min = Math.min(...vals),
     max = Math.max(...vals),
@@ -531,6 +587,11 @@ function Metrics({ rows, project: p }: { rows: Entry[]; project: Project }) {
   const name = (k: Field) => (k === "value" ? p.metric_name : signals[k]);
   return (
     <>
+      {new Set(rows.map((row) => row.origin)).size > 1 && (
+        <p className="meta">
+          Summary across sources · Trends show one source at a time
+        </p>
+      )}
       <div className="realcards">
         <div className="card">
           <span>Readings</span>
@@ -560,18 +621,50 @@ function Metrics({ rows, project: p }: { rows: Entry[]; project: Project }) {
         <article className="card pad trend">
           <div className="between">
             <h2>Measurement history</h2>
-            <select
-              aria-label="Trend measurement"
-              value={key}
-              onChange={(e) => choose(e.target.value as Field)}
-            >
-              {numeric.map((k) => (
-                <option key={k} value={k}>
-                  {name(k)}
-                </option>
-              ))}
-            </select>
+            <div className="trend-filters">
+              <select
+                aria-label="Trend measurement"
+                value={key}
+                onChange={(e) => choose(e.target.value as Field)}
+              >
+                {numeric.map((k) => (
+                  <option key={k} value={k}>
+                    {name(k)}
+                  </option>
+                ))}
+              </select>
+              {origins.length > 0 && (
+                <select
+                  aria-label="Trend source"
+                  value={current}
+                  onChange={(e) => source(e.target.value)}
+                >
+                  {origins.map((o) => (
+                    <option key={o} value={o}>
+                      {providerName(o)}
+                      {o.endsWith("-log") ? " snapshot" : ""}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <select
+                aria-label="Trend period"
+                value={windowSeconds}
+                onChange={(e) => period(Number(e.target.value))}
+              >
+                <option value="0">All recent readings</option>
+                <option value="3600">Last hour</option>
+                <option value="21600">Last 6 hours</option>
+                <option value="86400">Last 24 hours</option>
+                <option value="604800">Last 7 days</option>
+              </select>
+            </div>
           </div>
+          {windowSeconds > 0 && (
+            <small>
+              Window ends at the latest dated sample for this metric and source.
+            </small>
+          )}
           {end > start ? (
             <>
               <p>
@@ -616,16 +709,78 @@ function Metrics({ rows, project: p }: { rows: Entry[]; project: Project }) {
             </>
           ) : (
             <p>
-              {p.website && key === "latency_ms"
-                ? "The chart will appear after two timed responses."
-                : "Include two different timestamps with " +
-                  name(key) +
-                  " to plot a trend."}
+              {windowSeconds && series.length > dated.length
+                ? "Only one reading in this window. Choose a longer period."
+                : p.website && key === "latency_ms"
+                  ? "The chart will appear after two timed responses."
+                  : "Include two different timestamps with " +
+                    name(key) +
+                    " to plot a trend."}
             </p>
           )}
         </article>
       )}
     </>
+  );
+}
+function Retention({
+  project,
+  disabled,
+  save,
+}: {
+  project: Project;
+  disabled: boolean;
+  save: (readings: number) => void;
+}) {
+  const [count, choose] = useState(project.retention);
+  const [confirmed, confirm] = useState(false);
+  const lower = count < project.retention;
+  return (
+    <section className="retention">
+      <h3>Reading retention</h3>
+      <p>
+        Keep the most recent readings in arrival order. The dashboard displays
+        up to 1,000. Incident evidence and the audit log have separate
+        histories.
+      </p>
+      <div className="actions">
+        <select
+          aria-label="Reading retention"
+          disabled={disabled}
+          value={count}
+          onChange={(e) => {
+            choose(Number(e.target.value));
+            confirm(false);
+          }}
+        >
+          {[1000, 5000, 10000].map((v) => (
+            <option key={v} value={v}>
+              {fmt(v)} readings
+            </option>
+          ))}
+        </select>
+        <button
+          className="outline"
+          disabled={
+            disabled || count === project.retention || (lower && !confirmed)
+          }
+          onClick={() => save(count)}
+        >
+          Save retention
+        </button>
+      </div>
+      {lower && (
+        <label className="rule-check">
+          <input
+            type="checkbox"
+            checked={confirmed}
+            onChange={(e) => confirm(e.target.checked)}
+          />
+          I understand that saving permanently removes readings and reviews
+          beyond the latest {fmt(count)}.
+        </label>
+      )}
+    </section>
   );
 }
 function Connect({
@@ -648,7 +803,13 @@ function Connect({
     p.kind === "api"
       ? { status: 200, latency_ms: 125 }
       : p.kind === "server"
-        ? { cpu_pct: 42, memory_pct: 61 }
+        ? {
+            cpu_pct: 42,
+            memory_pct: 61,
+            disk_pct: 50,
+            net_rx_bytes_s: 1500,
+            net_tx_bytes_s: 800,
+          }
         : p.kind === "other"
           ? { value: 20 }
           : { level: "ok" };
@@ -674,11 +835,20 @@ function Connect({
                 <Download size={16} />
                 Download Python collector
               </a>
+              {mode === "host" && (
+                <p>
+                  Network rates are bytes per second across all interfaces
+                  during a one-second sample. The collector checks the root
+                  filesystem or current drive. Add <code>--volume</code> with a
+                  directory to measure another volume. Paths, filenames and
+                  packet contents stay on the host.
+                </p>
+              )}
               <h3>Collect readings for import</h3>
               <p>
-                Run this in PowerShell on a machine you control with Python 3.
-                Replace the example address with an authorized, read-only health
-                endpoint if applicable.
+                Run on an authorized machine with Python 3.{" "}
+                {mode === "http" &&
+                  "Use PowerShell and replace the example address with a read-only health endpoint."}
               </p>
               <CopyBox
                 value={
@@ -751,7 +921,10 @@ function Connect({
                 <p>
                   For continuous checks, set SENTINEL_INGEST to the full ingest
                   URL and supply SENTINEL_KEY through your secret manager. Then
-                  run the configured collector.
+                  run the configured collector. While it runs, temporary
+                  delivery failures retry the same sample with increasing
+                  delays. Monitoring pauses until delivery succeeds. Stop with
+                  Ctrl+C.
                 </p>
                 <CopyBox
                   value={
@@ -820,7 +993,9 @@ export function Projects({
     [secret, key] = useState(""),
     [notice, tell] = useState("");
   const [confirm, ask] = useState<"delete" | "issue" | "revoke" | null>(null);
+  const activeProject = useRef<number | undefined>(undefined);
   const serial = useRef(0);
+  const recent = useRef<Entry[]>([]);
   const [prompt, setPrompt] = useState<Prompt>(),
     [selectedRow, pin] = useState<number>();
   const [focusIncident, focus] = useState<number>();
@@ -860,8 +1035,11 @@ export function Projects({
     serial.current++;
     focus(undefined);
     clear();
-    if (!project || project.id !== current?.id) read(undefined);
-    else void refresh();
+    if (!project || project.id !== current?.id) {
+      recent.current = [];
+      read(undefined);
+    } else void refresh();
+    activeProject.current = project?.id;
     select(project);
     change(next);
     window.scrollTo(0, 0);
@@ -884,12 +1062,18 @@ export function Projects({
     window.scrollTo(0, 0);
   }
   async function refresh() {
+    if (current?.id !== activeProject.current) return;
     const id = ++serial.current;
     try {
       if (current) {
-        const next = await api<History>("projects/" + current.id);
+        const latest = recent.current[0]?.id;
+        const next = await api<History>(
+          "projects/" + current.id + (latest ? "?after=" + latest : ""),
+        );
         if (id !== serial.current) return;
-        read(next);
+        if (next.readings.length)
+          recent.current = next.readings.concat(recent.current).slice(0, 1000);
+        read({ ...next, readings: recent.current });
         setSpace((s) => ({ ...s, notifications: next.notifications }));
       } else {
         const next = await loadWorkspace();
@@ -1490,7 +1674,7 @@ export function Projects({
                           ? "1 reading"
                           : "Latest " + rows.length + " readings"}{" "}
                         · Last received {stamp(rows[0].received)}
-                        {lastPush
+                        {lastPush && lastPush.id !== rows[0].id
                           ? " · Last " +
                             providerName(lastPush.origin) +
                             " report " +
@@ -1521,7 +1705,7 @@ export function Projects({
                               change over time.
                             </p>
                           )}
-                          {!rows.some(hasResult) && (
+                          {p.kind !== "server" && !rows.some(hasResult) && (
                             <p>
                               Add an HTTP status or event level to identify
                               failed checks.
@@ -1540,6 +1724,18 @@ export function Projects({
                                 resource pressure.
                               </p>
                             )}
+                          {p.kind === "server" && (
+                            <p>
+                              {rows.some(
+                                (r) =>
+                                  r.disk_pct != null ||
+                                  r.net_rx_bytes_s != null ||
+                                  r.net_tx_bytes_s != null,
+                              )
+                                ? "Set disk and network thresholds in Incidents to catch sustained changes in live readings."
+                                : "Use the latest host collector to include disk space and network traffic."}
+                            </p>
+                          )}
                           {lastPush && (
                             <p>
                               Compare the times in Readings with your expected
@@ -1635,10 +1831,32 @@ export function Projects({
                 <article className="card pad">
                   <h2>Project settings</h2>
                   <p>
-                    Created {stamp(p.created_at)} · Project #{p.id} · Up to
-                    10,000 readings retained. The dashboard shows the latest
-                    1,000.
+                    Created {stamp(p.created_at)} · Project #{p.id}
                   </p>
+                  {history && (
+                    <Retention
+                      key={p.id + "-" + p.retention}
+                      project={p}
+                      disabled={busy || !canWrite}
+                      save={(count) =>
+                        run(async () => {
+                          const updated = await api<Project>(
+                            "projects/" + p.id + "/retention",
+                            { readings: count, confirm: count < p.retention },
+                          );
+                          setSpace((s) => ({
+                            ...s,
+                            projects: s.projects.map((pr) =>
+                              pr.id === updated.id ? updated : pr,
+                            ),
+                          }));
+                          await refresh();
+                          tell("Retention saved · " + fmt(count) + " readings");
+                        })
+                      }
+                    />
+                  )}
+                  <h3>Delete project</h3>
                   <p>
                     Deleting the project stops its checks, permanently removes
                     all its readings, incidents and notes, and disables the key.

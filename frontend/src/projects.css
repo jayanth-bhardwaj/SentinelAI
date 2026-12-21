@@ -605,3 +605,84 @@
   font-weight: 560;
   margin-top: 7px;
 }
+
+.trend-filters,
+.readings > .between,
+.trend > .between {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.trend-filters {
+  min-width: 0;
+}
+.trend .trend-filters select {
+  max-width: 100%;
+  flex: 1 1 135px;
+}
+.realcards strong {
+  overflow-wrap: anywhere;
+}
+.retention {
+  margin: 24px 0;
+  padding-bottom: 24px;
+  border-bottom: 1px solid var(--edge);
+}
+.retention .rule-check {
+  margin-top: 14px;
+}
+.observation-field {
+  display: inline-block;
+  margin-right: 16px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.trend .trend-filters select:first-child {
+  flex-basis: 185px;
+}
+@media (max-width: 720px) {
+  .readings table,
+  .readings tbody {
+    display: block;
+  }
+  .readings thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .readings tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px 10px;
+    padding: 14px 16px;
+    border-top: 1px solid var(--line);
+  }
+  .readings tbody td {
+    border: none;
+    padding: 0;
+    font-size: 12px;
+    white-space: normal;
+  }
+  .readings tbody td:nth-child(2) {
+    color: var(--accent);
+  }
+  .readings tbody td:last-child {
+    width: 100%;
+    min-width: 0;
+  }
+  .readings .observation-field {
+    display: block;
+    margin: 0;
+  }
+}
+@media (min-width: 1024px) {
+  .trend .trend-filters {
+    flex: 0 1 540px;
+  }
+  .trend .trend-filters select {
+    flex-basis: 140px;
+  }
+}

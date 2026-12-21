@@ -1,35 +1,48 @@
-# First milestone architecture
+# SentinelAI architecture
 
-React and TypeScript render the console. FastAPI serves the built bundle and JSON API from one origin. SQLAlchemy and Alembic manage MySQL 8.4 in a persistent Compose volume bound to loopback. Python generates synthetic data only on request, with no background traffic generator or AI provider.
+SentinelAI runs as one FastAPI application serving a React and TypeScript dashboard, a JSON API and three background workers for scheduled HTTPS checks. SQLAlchemy stores project data in MySQL. Alembic manages schema changes.
 
-## Access and data flow
+```mermaid
+flowchart TD
+    UI["React dashboard"] -->|Signed-in requests| API["FastAPI access checks"]
+    File["CSV, JSON or logs"] -->|Local parsing and column selection| UI
+    API -->|Historical imports| Store[(MySQL)]
+    API -->|Manage sites and schedules| Checks["HTTPS workers"]
+    Checks --> Live["Live measurements"]
+    Host["Host or HTTP collector"] --> Ingest["Project key and input validation"]
+    Connect["GitHub Actions, Docker or AWS connector"] --> Ingest
+    Ingest --> Live
+    Live --> Store
+    Live -->|Fresh samples| Rules["Incident rules"]
+    Rules -->|Breaches and recovery| Store
+    Store -->|Authorized project history| ML["On-demand anomaly scoring"]
+    Store -->|Readings and incident evidence| Help["Read-only Copilot"]
+    ML --> Help
+    Model["Optional server-side Qwen"] -->|Topic or suggested check| Help
+    Store --> View["Project API responses"]
+    Help --> View
+    ML --> View
+    View --> UI
+```
 
-- The browser normally holds an opaque HttpOnly, SameSite=Lax session cookie. HTTPS deployments require the Secure flag. Each session is valid for eight hours. MySQL stores its SHA-256 digest. Authentication rotates the token and logout revokes the current token.
-- The standalone console checks for a cookie round trip before starting a session. Embedded and hosted previews request a tab token directly because the handling of third-party cookies can change between requests. When a tab token is in use, the client sends it via X-Sentinel-Session to same-origin endpoints. Invalid tokens cannot fall back to another user's cookie.
-- Tab tokens stay in sessionStorage, or in memory when browser storage is blocked. For restricted frames, a Secure, HttpOnly, Partitioned cookie allows the session to survive reloads on browsers supporting partitioned cookies. Blocking both storage and cookies requires a new sign-in on reload. Same-origin scripts can read sessionStorage. Keep scripts first-party and review this fallback before production use.
-- The console verifies the profile and loads the first readings together. A single unauthorized update is retried once. Only a confirmed session rejection from SentinelAI ends the active view. Relay errors show a stale data warning with retry controls. Logout revokes the stored session digest.
-- Same-origin writes require the X-Sentinel header with value 1. CORS is disabled. The app rejects cross-site writes and bodies over 4 KiB. Login, registration and demo provisioning are limited per client address and route in each process.
-- A user owns sessions, simulation runs and audit entries. All queries for private data derive the owner from the authenticated session. Demo provisioning creates a separate analyst with no password and no access to existing accounts.
-- Viewers read their own data. Analysts and Administrators may also operate their own simulator. Only the trusted server-side role utility can grant roles. Administrator-specific management screens are pending.
-- Start and stop lock the user row in MySQL and save evidence with the corresponding audit event in one transaction. Stop is idempotent. Immutable audit storage and multi-user incident approval are future requirements.
+## Data and access
 
-## API summary
+- A registered user can read only their own projects. Project writes require an eligible role. A project key grants ingestion only. Rotate or revoke keys in **Connect**.
+- Sign-in uses an eight-hour session. An opaque HttpOnly cookie is the default. Hosted previews can use a per-tab token when cookies are restricted. The API stores the session digest. Keep the frontend on the same origin and use TLS with secure cookies.
+- Uploaded monitoring files are parsed in the browser. The API stores mapped measurements and approved outcome labels. Raw log lines and original files stay off the server. A project name can be derived from the filename, so review it before saving.
+- The collector measures the computer where it runs. Each project key represents one API stream. Use one project per monitored host or service. The cloud preview requires browser authentication. Use snapshot import there.
+- Website workers claim a due slot, perform the check outside the database transaction and recheck the claim before storing it. Scheduled checking needs an awake server. Host reporting also needs a running collector and a reachable ingest endpoint.
+- Live ingestion and the resulting incident updates share a transaction. A project lock serializes writes. Reusing an event ID while its observation is retained suppresses duplicate samples. Historical imports do not trigger incident alerts.
+- The simulator is disabled by default. Local development requires an explicit server setting and a separate demo session. Simulation data never enters registered projects.
 
-| Method and path | Payload or parameters | Result |
-|---|---|---|
-| GET /api/health | Public readiness check | Database connectivity |
-| POST /api/session-probe | Empty object | Cookie round-trip test with a 60-second nonce |
-| POST /api/demo | Empty object | New isolated analyst session |
-| POST /api/register or /api/login | username, password | Account profile and session |
-| GET /api/me | Session cookie or tab token | Current profile |
-| POST /api/logout | Empty object | Revoked session |
-| POST /api/workspace | JSON with minutes from 1 to 60 | Current profile and overview in a single authenticated response |
-| GET /api/overview | minutes from 1 to 60 | Services, chart series, latest 100 runs and 100 audit entries |
-| POST /api/runs | service, scenario | Saved run and initial evidence |
-| POST /api/runs/{id}/stop | Empty object | Stopped run and recovery reading |
+## Storage and refresh
 
-All timestamps are Unix seconds. A five-second bucket and service name seed each measurement. The same timestamp and scenario reproduce the same sample. Request rate sums the active services. Average latency and error rate are weighted by request count. CPU is the fleet mean. Failed outage probes are shown on the service and excluded from request-weighted measures.
+The newest 1,000 observations by arrival ID form the dashboard and analysis window. The initial authenticated project GET loads this window. Later requests include `?after=<latest-reading-id>`. Responses include up to 1,000 newer rows in descending ID order, current rules, notifications, incident state and server time. An idle refresh has an empty readings array. The browser keeps a bounded list and discards it when switching projects. An inactive tab pauses ordinary polling unless desktop alerts are enabled.
 
-## Development boundary
+Project retention defaults to 10,000 observations. Owners can choose 1,000, 5,000 or 10,000. Lowering the limit deletes older observations and their anomaly reviews on confirmation. Incident evidence and account audit history are independent. Readings outside the dashboard window can remain stored without appearing in charts.
 
-This build is intended for private evaluation. The development MySQL user can run migrations. Separate migration and runtime permissions before release. Add expired demo cleanup, session retention, shared abuse limits, password recovery, service-specific rules, persistent raw telemetry, private backups and restore tests before broader use. History reconstruction can miss short scenarios between chart samples. The run record preserves initial evidence.
+## Decisions and limits
+
+Threshold rules generate incidents. Two subsequent healthy measurements of the same signal and source verify recovery. Anomaly scoring runs on demand using earlier readings and does not create incidents. Copilot can suggest checks and link to observations. It cannot execute changes. The optional server-side model only selects an approved topic or step.
+
+The private preview can sleep. It is unsuitable for unattended production alerts. [Monitoring setup](monitoring.md) covers the collector, host permissions and ingest fields. [Analytics and Copilot](intelligence.md) covers scoring, evaluation and model limits.

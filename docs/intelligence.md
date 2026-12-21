@@ -10,13 +10,13 @@
 
 ## How scoring works
 
-Version 1 considers the 1,000 most recently received observations. It separates each source and each numeric field (latency in milliseconds, CPU percentage, memory percentage or the configured custom value). Snapshots stay separate from live data. Numeric records without observation times are excluded. Incident rules continue to evaluate status and severity.
+Version 1 considers the 1,000 most recently received observations. It separates each source and each numeric field (latency in milliseconds, CPU, memory and disk percentages, inbound and outbound network rates in bytes per second or the configured custom value). Snapshots stay separate from live data. Numeric records without observation times are excluded. Incident rules continue to evaluate status and severity.
 
 The server computes scores when a user opens Analytics, when new readings arrive with that tab open and when Copilot investigates. A project can have anomalies without any threshold incident. Scoring alone sends no alerts and runs no corrective action.
 
 Each series starts with 24 earlier measurements. The next block of 64 measurements is evaluated against up to 128 preceding values. Equal timestamps stay on the same side of the comparison boundary. Blocks can grow to keep ties together. The comparison window advances after each block. New arrivals, late data and retention can change historical results.
 
-- The baseline is the median. The robust scale is the largest of 1.4826 times the median absolute deviation, 2% of the absolute baseline and a noise floor. Floors are 5 ms, 1 percentage point for CPU and memory, and 0.00000001 for custom values.
+- The baseline is the median. The robust scale is the largest of 1.4826 times the median absolute deviation, 2% of the absolute baseline and a noise floor. Floors are 5 ms, 1 percentage point for CPU, memory and disk, 1,024 bytes per second for each network direction, and 0.00000001 for custom values.
 - A 32-tree Isolation Forest with seed 42 learns the normalized values. The displayed score is the negative of scikit-learn's score_samples result. A score of at least 0.60 and a distance of at least three robust scale units flags an unusual measurement. Higher scores mean the model isolated a point more easily. They have no probability interpretation.
 - The baseline also flags changes at least six scale units away, including shifts from a constant training series. Constant data gets no forest score. This is a statistical finding.
 - The charts space observations equally. Review timestamps for real elapsed time. Trends, seasonal shifts, source changes and uneven sampling can generate false positives or hide changes. The model uses individual signals and does not infer causality.

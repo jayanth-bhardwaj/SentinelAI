@@ -4,8 +4,10 @@ import argparse
 import csv
 import json
 import os
+import sys
 import time
 import uuid
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -43,26 +45,86 @@ def check(url):
     except HTTPError as exc:
         status = exc.code
         exc.close()
-    except (OSError, URLError):
+    except (OSError, URLError, HTTPException):
         return {"level": "error"}
     return {"status": status, "latency_ms": round((time.monotonic() - start) * 1000, 2)}
 
 
-def send(endpoint, key, data):
+def network(psutil):
+    try:
+        return psutil.net_io_counters(nowrap=False)
+    except (OSError, NotImplementedError, RuntimeError):
+        return None
+
+
+def host_sample(psutil, volume):
+    """One-second host snapshot. Only aggregate values leave the host."""
+    before = network(psutil)
+    started = time.monotonic()
+    cpu = psutil.cpu_percent(interval=1)
+    after = network(psutil)
+    elapsed = time.monotonic() - started
+    sample = {
+        "cpu_pct": cpu,
+        "memory_pct": psutil.virtual_memory().percent,
+        "disk_pct": psutil.disk_usage(volume).percent,
+    }
+    # A reset, unavailable counter or invalid time is missing data, never zero traffic.
+    if before and after and elapsed > 0:
+        for name, counter in (
+            ("net_rx_bytes_s", "bytes_recv"),
+            ("net_tx_bytes_s", "bytes_sent"),
+        ):
+            delta = getattr(after, counter) - getattr(before, counter)
+            if delta >= 0:
+                sample[name] = round(delta / elapsed, 2)
+    return sample
+
+
+def send(endpoint, key, data, continuous=False):
+    # An interrupted response may already have committed. Reuse this event ID.
     body = json.dumps({"event_id": uuid.uuid4().hex, **data}).encode()
     req = Request(
         endpoint,
         data=body,
         headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
     )
-    try:
-        with client.open(req, timeout=10) as response:
-            if json.loads(response.read(1024)).get("accepted") != 1:
+    delay = 2
+    attempt = 0
+    while True:
+        try:
+            with client.open(req, timeout=10) as response:
+                result = json.loads(response.read(1024))
+                if isinstance(result, dict) and (
+                    result.get("accepted") == 1 or result.get("duplicates") == 1
+                ):
+                    return
                 raise ValueError
-    except (OSError, ValueError, URLError, AttributeError):
-        raise SystemExit(
-            "Delivery failed. Check the ingest address, access key and network. No redirects followed."
-        ) from None
+        except HTTPError as exc:
+            status = exc.code
+            exc.close()
+            if status not in {408, 429, 500, 502, 503, 504}:
+                raise SystemExit(
+                    f"Delivery rejected (HTTP {status}). Check the URL, project key and payload."
+                ) from None
+        except (OSError, URLError, HTTPException):
+            pass
+        except ValueError:
+            raise SystemExit(
+                "Unexpected ingest response. Verify the SentinelAI address."
+            ) from None
+        attempt += 1
+        if not continuous and attempt >= 3:
+            raise SystemExit(
+                "Delivery failed after three attempts. Check the network and endpoint."
+            )
+        print(
+            f"Delivery interrupted. Retrying the same reading in {delay}s.",
+            file=sys.stderr,
+            flush=True,
+        )
+        time.sleep(delay)
+        delay = min(60, 2 * delay)
 
 
 def main():
@@ -81,6 +143,11 @@ def main():
     )
     parser.add_argument("--interval", type=int, default=60)
     parser.add_argument("--out", default="readings.csv")
+    parser.add_argument(
+        "--volume",
+        default=Path.cwd().anchor,
+        help="Host volume to measure. Defaults to the filesystem root or current drive.",
+    )
     args = parser.parse_args()
     if (
         args.interval < 10
@@ -100,6 +167,8 @@ def main():
             parser.error(
                 "For host checks, install psutil with python -m pip install psutil."
             )
+        if not Path(args.volume).is_dir():
+            parser.error("Choose an accessible directory on the monitored volume.")
     if args.push:
         endpoint = os.getenv("SENTINEL_INGEST", "")
         validate(endpoint)
@@ -116,28 +185,27 @@ def main():
                 "level",
                 "cpu_pct",
                 "memory_pct",
+                "disk_pct",
+                "net_rx_bytes_s",
+                "net_tx_bytes_s",
             ]
             csv.writer(file).writerow(fields)
     index = 0
     while args.count == 0 or index < args.count:
+        started = time.monotonic()
         sample = (
-            check(target)
-            if args.mode == "http"
-            else {
-                "cpu_pct": psutil.cpu_percent(interval=1),
-                "memory_pct": psutil.virtual_memory().percent,
-            }
+            check(target) if args.mode == "http" else host_sample(psutil, args.volume)
         )
         sample["timestamp"] = int(time.time())
         if args.push:
-            send(endpoint, key, sample)
+            send(endpoint, key, sample, continuous=args.count == 0)
         else:
             with output.open("a", encoding="utf-8", newline="") as file:
                 csv.DictWriter(file, fieldnames=fields).writerow(sample)
         index += 1
         print("Sent" if args.push else "Recorded", index, flush=True)
         if args.count == 0 or index < args.count:
-            time.sleep(args.interval)
+            time.sleep(max(0, args.interval - (time.monotonic() - started)))
 
 
 if __name__ == "__main__":

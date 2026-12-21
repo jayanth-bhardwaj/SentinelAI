@@ -12,12 +12,11 @@ import {
   Undo2,
 } from "lucide-react";
 import type { Project } from "./guides";
-import type { Reading } from "./inspect";
+import { type Metric, units, type Reading } from "./inspect";
 import { api, stamp } from "./data";
 import { providerName } from "./Connectors";
 import "./intelligence.css";
 
-type Metric = "latency_ms" | "cpu_pct" | "memory_pct" | "value";
 type Verdict = "expected" | "confirmed" | "unreviewed";
 type Finding = {
   reading: number;
@@ -77,11 +76,13 @@ const labels = (p: Project) => ({
   latency_ms: "Response time",
   cpu_pct: "CPU",
   memory_pct: "Memory",
+  disk_pct: "Disk usage",
+  net_rx_bytes_s: "Network in",
+  net_tx_bytes_s: "Network out",
   value: p.metric_name,
 });
 const format = (v: number, k: Metric) =>
-  v.toLocaleString("en-US", { maximumSignificantDigits: 6 }) +
-  { cpu_pct: "%", memory_pct: "%", latency_ms: " ms", value: "" }[k];
+  v.toLocaleString("en-US", { maximumSignificantDigits: 6 }) + units[k];
 const keyOf = (s: Series | Finding) => s.origin + "-" + s.metric;
 
 function Trend({
@@ -257,9 +258,10 @@ export function Analytics({
               <Activity />
               <h2>Waiting for numeric history</h2>
               <p>
-                Send dated latency, CPU, memory or custom values. Each source
-                needs {report.minimum} earlier measurements before the first
-                comparison. Status codes and error levels use incident rules.
+                Send dated latency, CPU, memory, disk, network or custom values.
+                Each source needs {report.minimum} earlier measurements before
+                the first comparison. Status codes and error levels use incident
+                rules.
               </p>
             </article>
           ) : (

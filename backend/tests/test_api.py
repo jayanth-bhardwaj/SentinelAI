@@ -15,7 +15,8 @@ from backend.simulator import sample, snapshot
 
 
 @pytest.fixture()
-def engine():
+def engine(monkeypatch):
+    monkeypatch.setattr("backend.main.DEMO_ENABLED", True)
     db = create_engine(
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
     )
@@ -952,3 +953,147 @@ def test_copilot_explicit_metric_and_missing_outcomes(engine, monkeypatch):
     answer = a.post(endpoint, json={"question": "Which checks failed?"}).json()
     assert "No check results" in answer["headline"] and answer["sources"] == []
     assert answer["engine"] == "Local evidence search"
+
+
+def test_demo_switch_disables_old_sessions(engine, monkeypatch):
+    c = client()
+    assert c.post("/api/demo").status_code == 200
+    monkeypatch.setattr("backend.main.DEMO_ENABLED", False)
+    assert c.get("/api/demo").json() == {"enabled": False}
+    assert c.get("/api/me").status_code == 401
+    assert c.post("/api/demo").status_code == 404
+    assert c.post("/api/runs", json=payload).status_code == 401
+    assert member().get("/api/me").status_code == 200
+
+
+def test_incremental_history_and_new_alerts(engine, monkeypatch):
+    from backend import model
+    from backend.database import Project
+
+    monkeypatch.setattr(model, "load", lambda: None)
+    owner = member()
+    path, send = alert_project(owner)
+    with Session(engine) as db:
+        p = db.scalar(select(Project))
+        # Older saved rules predate disk and network support.
+        p.alert_rules = {
+            "failures": True,
+            "latency_ms": 2000,
+            "cpu_pct": 90,
+            "memory_pct": 90,
+            "value": None,
+            "consecutive": 2,
+        }
+        db.commit()
+    send("first", disk_pct=99, net_rx_bytes_s=100, net_tx_bytes_s=200)
+    first = owner.get(path).json()
+    assert not first["incidents"] and first["rules"]["disk_pct"] is None
+    cursor = path + "?after=" + str(first["readings"][0]["id"])
+    assert member().get(cursor).status_code == 404
+    assert owner.get(path + "?after=-1").status_code == 422
+    assert owner.get(cursor).json()["readings"] == []
+    rules = dict(first["rules"], disk_pct=90, net_rx_bytes_s=100, net_tx_bytes_s=200)
+    assert owner.post(path + "/rules", json=rules).is_success
+    assert owner.get(cursor).json()["rules"] == rules
+    send(2, disk_pct=90, net_rx_bytes_s=100, net_tx_bytes_s=220)
+    send(3, disk_pct=95, net_rx_bytes_s=110, net_tx_bytes_s=250)
+    result = owner.get(cursor).json()
+    assert [r["disk_pct"] for r in result["readings"]] == [95, 90]
+    assert {i["signal"] for i in result["incidents"]} == {
+        "disk_pct",
+        "net_rx_bytes_s",
+        "net_tx_bytes_s",
+    }
+    for query, expected in [
+        ("Current disk usage", "95%"),
+        ("Latest outgoing traffic", "250 B/s"),
+        ("latest incoming traffic", "110 B/s"),
+    ]:
+        answer = owner.post(path + "/copilot", json={"question": query}).json()
+        assert (
+            expected in answer["headline"]
+            and answer["sources"][0]["reading"] == result["readings"][0]["id"]
+        )
+    for index in (4, 5):
+        send(index, disk_pct=80, net_rx_bytes_s=0, net_tx_bytes_s=0)
+    assert [i["status"] for i in owner.get(path).json()["incidents"]] == [
+        "Recovered"
+    ] * 3
+
+
+def test_project_retention_is_scoped_and_confirmed(engine):
+    from sqlalchemy import func
+
+    from backend.database import Observation
+
+    owner = member()
+    path, send = alert_project(owner)
+    other, send_other = alert_project(member())
+    send_other(1, disk_pct=99)
+
+    def count():
+        with Session(engine) as db:
+            return db.scalar(select(func.count()).select_from(Observation))
+
+    assert owner.get(path).json()["project"]["retention"] == 10000
+    assert owner.post(
+        path + "/import", json={"records": [{"disk_pct": 27}] * 1000}
+    ).is_success
+    send(1, disk_pct=61)
+    assert (
+        owner.post(
+            other + "/retention", json={"readings": 1000, "confirm": True}
+        ).status_code
+        == 404
+    )
+    assert owner.post(path + "/retention", json={"readings": 1000}).status_code == 409
+    assert (
+        owner.post(
+            path + "/retention", json={"readings": 1, "confirm": True}
+        ).status_code
+        == 422
+    )
+    assert count() == 1002
+    assert owner.post(
+        path + "/retention", json={"readings": 1000, "confirm": True}
+    ).is_success
+    assert count() == 1001
+    send(2, disk_pct=64)
+    assert count() == 1001
+    assert owner.get(path).json()["readings"][0]["disk_pct"] == 64
+    assert owner.post(path + "/retention", json={"readings": 5000}).is_success
+    send(3, disk_pct=65)
+    assert count() == 1002
+
+
+def test_monitoring_field_validation_and_ml(engine):
+    a = member()
+    path, _ = alert_project(a)
+    for invalid in [{"disk_pct": 101}, {"net_rx_bytes_s": -1}, {"net_tx_bytes_s": "0"}]:
+        assert a.post(path + "/import", json={"records": [invalid]}).status_code == 422
+        assert a.post(path + "/rules", json=invalid).status_code == 422
+    data = [
+        {
+            "timestamp": 1700000000 + i,
+            "disk_pct": 45,
+            "net_rx_bytes_s": 100,
+            "net_tx_bytes_s": 500,
+        }
+        for i in range(24)
+    ]
+    data.append(
+        {
+            "timestamp": 1700000024,
+            "disk_pct": 99,
+            "net_rx_bytes_s": 42000,
+            "net_tx_bytes_s": 47000,
+        }
+    )
+    assert a.post(path + "/import", json={"records": data}).is_success
+    findings = a.get(path + "/analytics").json()["findings"]
+    assert {f["metric"] for f in findings} == {
+        "disk_pct",
+        "net_rx_bytes_s",
+        "net_tx_bytes_s",
+    }
+    assert a.get(path).json()["incidents"] == []

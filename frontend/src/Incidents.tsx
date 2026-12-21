@@ -1,3 +1,4 @@
+import { metrics, signals, units } from "./inspect";
 import { providerName } from "./Connectors";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -18,6 +19,9 @@ const labels = {
   latency_ms: "High latency",
   cpu_pct: "High CPU usage",
   memory_pct: "High memory usage",
+  disk_pct: "High disk usage",
+  net_rx_bytes_s: "High incoming traffic",
+  net_tx_bytes_s: "High outgoing traffic",
   value: "Custom threshold reached",
 };
 type Signal = keyof typeof labels;
@@ -54,13 +58,6 @@ export type Incident = Alert & {
 };
 const title = (i: Alert) => labels[i.signal];
 const source = (i: Alert) => providerName(i.origin);
-const units = {
-  latency_ms: " ms",
-  cpu_pct: "%",
-  memory_pct: "%",
-  value: "",
-  failures: "",
-};
 const guidance: Record<Signal, string> = {
   failures:
     "Compare the HTTP status or error with recent changes and service logs. Check whether the endpoint still accepts requests.",
@@ -70,6 +67,12 @@ const guidance: Record<Signal, string> = {
     "Compare CPU use with incoming work and running processes on the reporting host.",
   memory_pct:
     "Check whether memory use keeps growing across deployments or returns to normal after a traffic peak.",
+  disk_pct:
+    "Review free space, backup growth and log retention on the monitored volume.",
+  net_rx_bytes_s:
+    "Compare inbound traffic with request counts and scheduled downloads.",
+  net_tx_bytes_s:
+    "Check whether exports or backups explain the outbound traffic.",
   value:
     "Check the metric’s units and compare the reading with the normal range for this time of day.",
 };
@@ -274,34 +277,31 @@ function RuleEditor({
         HTTP 400 and above, failed checks, error or critical events
       </label>
       <div className="rule-grid">
-        {(["latency_ms", "cpu_pct", "memory_pct", "value"] as const).map(
-          (k) => (
-            <label key={k}>
-              {
-                {
-                  latency_ms: "Latency (ms)",
-                  cpu_pct: "CPU (%)",
-                  memory_pct: "Memory (%)",
-                  value: project.metric_name + " (custom)",
-                }[k]
+        {metrics.map((k) => (
+          <label key={k}>
+            {k === "value" ? project.metric_name + " (custom)" : signals[k]}
+            <input
+              type="number"
+              placeholder="Off"
+              min={k === "value" ? -1e15 : 0.000001}
+              max={
+                k === "value" || k.startsWith("net_")
+                  ? 1e15
+                  : k === "latency_ms"
+                    ? 86400000
+                    : 100
               }
-              <input
-                type="number"
-                placeholder="Off"
-                min={k === "value" ? -1e15 : 0.000001}
-                max={k === "value" ? 1e15 : k === "latency_ms" ? 86400000 : 100}
-                step="any"
-                value={draft[k] ?? ""}
-                onChange={(e) =>
-                  set({
-                    ...draft,
-                    [k]: e.target.value === "" ? null : e.target.valueAsNumber,
-                  })
-                }
-              />
-            </label>
-          ),
-        )}
+              step="any"
+              value={draft[k] ?? ""}
+              onChange={(e) =>
+                set({
+                  ...draft,
+                  [k]: e.target.value === "" ? null : e.target.valueAsNumber,
+                })
+              }
+            />
+          </label>
+        ))}
         <label>
           Consecutive breaches
           <select
@@ -508,9 +508,7 @@ export function Incidents({
     [editing, configure] = useState(false);
   const enabled =
     Number(rules.failures) +
-    [rules.latency_ms, rules.cpu_pct, rules.memory_pct, rules.value].filter(
-      (v) => v != null,
-    ).length;
+    metrics.map((k) => rules[k]).filter((v) => v != null).length;
   const activeCount = items.filter(active).length;
   const sorted = initial
     ? [...items].sort(

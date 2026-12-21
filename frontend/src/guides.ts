@@ -7,9 +7,9 @@ export const guides = {
   },
   server: {
     title: "Server or container",
-    show: "CPU load and memory pressure",
+    show: "CPU, memory, disk usage and network traffic",
     need: "Choose Docker for container metrics or AWS CloudWatch for EC2 CPU. You can also use the host collector or import a file.",
-    next: "Use the host collector below. It measures the machine running it.",
+    next: "Use a separate project per machine. The host collector samples CPU, memory, disk space and incoming and outgoing network traffic.",
   },
   delivery: {
     title: "Builds and deployments",
@@ -43,6 +43,7 @@ export type Project = {
   kind: Kind;
   metric_name: string;
   created_at: number;
+  retention: number;
   key_active: boolean;
   website: string | null;
   next_check: number | null;

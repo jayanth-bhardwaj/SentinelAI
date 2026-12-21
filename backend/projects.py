@@ -30,6 +30,9 @@ class Reading(Payload):
     cpu_pct: float | None = Field(default=None, ge=0, le=100)
     memory_pct: float | None = Field(default=None, ge=0, le=100)
     level: Literal["ok", "info", "warning", "error", "critical"] | None = None
+    disk_pct: float | None = Field(default=None, ge=0, le=100)
+    net_rx_bytes_s: float | None = Field(default=None, ge=0, le=1e15)
+    net_tx_bytes_s: float | None = Field(default=None, ge=0, le=1e15)
     value: float | None = Field(default=None, ge=-1e15, le=1e15)
 
     @model_validator(mode="after")
@@ -184,6 +187,7 @@ def describe(p):
         "kind": p.kind,
         "description": p.description,
         "metric_name": p.metric_name,
+        "retention": p.retention,
         "key_active": p.key_digest is not None,
         "website": p.website,
         "connector": p.connector,
@@ -202,11 +206,11 @@ def list_projects(db, user):
     ]
 
 
-def history(db, user, pid):
+def history(db, user, pid, after=0):
     project = owned(db, user, pid)
     entries = db.scalars(
         select(Observation)
-        .filter_by(project_id=pid)
+        .where(Observation.project_id == pid, Observation.id > after)
         .order_by(Observation.id.desc())
         .limit(1000)
     )
@@ -276,17 +280,34 @@ def save_readings(db, p, rows, origin):
         if origin in alerts.LIVE:
             for reading in pending.values():
                 alerts.evaluate(db, p, reading)
-        trim(db, p.id)
+        trim(db, p)
     return {"accepted": len(pending), "duplicates": len(rows) - len(pending)}
 
 
-def trim(db, pid):
+class Retention(Payload):
+    readings: Literal[1000, 5000, 10000]
+    confirm: bool = False
+
+
+def set_retention(db, p, body):
+    if body.readings < p.retention and not body.confirm:
+        raise HTTPException(409, "Confirm the lower limit to remove older readings.")
+    if body.readings != p.retention:
+        p.retention = body.readings
+        trim(db, p)
+        record(db, p, f"Changed retention to {p.retention} readings")
+        db.commit()
+    return describe(p)
+
+
+def trim(db, project):
+    pid = project.id
     # Bound storage per project. The overview presents the last 1,000 arrivals.
     cutoff = db.scalar(
         select(Observation.id)
         .filter_by(project_id=pid)
         .order_by(Observation.id.desc())
-        .offset(9999)
+        .offset(project.retention - 1)
         .limit(1)
     )
     if cutoff:

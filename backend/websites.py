@@ -193,7 +193,7 @@ def store_check(db, p, metrics, at):
     db.add(reading)
     db.flush()
     evaluate(db, p, reading)
-    trim(db, p.id)
+    trim(db, p)
 
 
 def record_due(db_engine):

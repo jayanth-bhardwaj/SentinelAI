@@ -9,9 +9,11 @@ Open a project's **Incidents** tab to adjust alert thresholds. The **Alert inbox
 
 Use **Connect** to collect GitHub Actions results, AWS EC2 CPU samples or Docker health and resource data. Public GitHub runs can be imported in the browser. Other sources use a downloadable Python connector and the local provider CLI. **Security Center** shows sign-in activity, other active sessions and project keys.
 
-[Monitoring guide and API contract](docs/monitoring.md)
+For server monitoring, type **disk** or **server**, select the server suggestion and create a project. Open **Connect** to download the collector. It measures CPU, memory, disk usage and network rates. You can import a CSV first and enable continuous reporting on a reachable installation.
 
-Website checks run every minute while the server is awake. The private preview can sleep. File imports also work in the preview. External agents require a reachable installation. **Explore demo workspace** opens a separate synthetic lab. Demo data cannot enter a registered project.
+[System diagram and architecture](docs/architecture.md) · [Monitoring guide and API contract](docs/monitoring.md)
+
+Website checks run every minute while the server is awake. The private preview can sleep. File imports also work in the preview. External agents require a reachable installation. The simulator is disabled by default.
 
 Use **ML Analytics** to review unusual changes after 24 earlier dated measurements per source and metric. **AI Copilot** investigates project readings and incident evidence. The optional local language model helps interpret questions and select next checks. See [installation, model limits and evaluation](docs/intelligence.md).
 
@@ -40,10 +42,14 @@ Sign-in is the default. Usernames accept 3–32 ASCII letters, digits, underscor
 
 ## Verification
 
+Install the development dependencies with `python -m pip install -r backend/requirements-dev.txt`. The base requirements exclude test and lint tools. Browser tests also require Playwright, Chromium and psutil. Use a disposable instance with a separate database for browser tests.
+
+For simulator regression tests only, set `SENTINEL_DEMO=true` on the development API, restart it and visit `/?demo=1`. Regular sign-in stays separate. Keep this setting disabled on shared deployments.
+
 - `python -m pytest -q backend/tests` uses isolated SQLite databases and synthetic scenarios.
 - `python -m alembic check` compares MySQL with the current models.
 - `npm --prefix frontend run build` type-checks and bundles the console.
-- Run the browser smoke test against a disposable development instance. Install Playwright with `python -m pip install playwright` and `python -m playwright install chromium`. Then run `python frontend/tests/smoke.py`. It creates test records and checks the desktop and mobile flows. SENTINEL_TEST_URL overrides the default localhost URL.
+- Run the browser smoke test against a disposable development instance. Install Playwright with `python -m pip install playwright psutil` and `python -m playwright install chromium`. Then run `python frontend/tests/smoke.py`. It creates test records and checks the desktop and mobile flows. SENTINEL_TEST_URL overrides the default localhost URL.
 
 - Run `python frontend/tests/embedded.py` against the same development instance for the cross-site iframe regression test. This uses a loopback parent page and checks sign-in, an interrupted first request, polling, reload and logout.
 
@@ -51,12 +57,12 @@ Sign-in is the default. Usernames accept 3–32 ASCII letters, digits, underscor
 
 - Run `python frontend/tests/incidents.py` on a disposable development instance to verify the live ingest and recovery flow. The test substitutes the desktop notification API so no system popups are sent.
 
+- Run `python frontend/tests/monitoring.py` to check host samples, incremental refresh, network history, rules, retention and log filters.
+
 - Run `python frontend/tests/connectors.py` on a disposable development instance to test connector setup, report validation and session revocation. It uses fixture data by default. `LIVE_PUBLIC_GITHUB=1` exercises the GitHub API in the browser.
 
 - Run `python -m backend.evaluate` for the labelled anomaly benchmark. Run `python frontend/tests/intelligence.py` against a disposable development instance. Set `CHECK_LLM=1` to require the local language model in the browser test.
 
-## Project documents
+## Earlier prototype
 
-Earlier simulation milestone documents follow. The monitoring guide supersedes the original default demo and account model.
-
-[Requirements and milestones](docs/requirements.md) · [Architecture and access model](docs/architecture.md) · [Console design](docs/console.md)
+[Simulation requirements](docs/archive/simulation-requirements.md) · [Simulation architecture](docs/archive/simulation-architecture.md) · [Simulation console](docs/archive/simulation-console.md)

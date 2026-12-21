@@ -6,7 +6,7 @@ import { guides, type Kind, type Connector } from "./guides";
 const matches: Record<Kind, RegExp> = {
   api: /\b(apis?|website|site|web|app|application|frontend|backend|http|endpoint|latency|uptime|url|django|react|fastapi|node|flask|wordpress|mobile)\b/i,
   server:
-    /\b(host|servers?|linux|windows|cpu|memory|ram|ec2|vps|containers?|docker|pod|vm|cluster|infrastructure|kubernetes|database|mysql|postgres|cloud|aws|azure)\b/i,
+    /\b(host|servers?|linux|windows|cpu|memory|ram|disk|network|bandwidth|storage|ec2|vps|containers?|docker|pod|vm|cluster|infrastructure|kubernetes|database|mysql|postgres|cloud|aws|azure)\b/i,
   delivery:
     /\b(git|github|gitlab|repositories|repository|repo|code|ci|cd|builds?|releases?|deployment|deploy|pipeline|jenkins|actions)\b/i,
   logs: /\b(logs?|exceptions?|severity|events?|security|failed|failures?|errors?|crashes?|signin|authentication)\b/i,
@@ -18,6 +18,7 @@ const examples: { label: string; kind: Kind }[] = [
   { label: "Website uptime and response time", kind: "api" },
   { label: "Web API latency and HTTP errors", kind: "api" },
   { label: "Server CPU and memory usage", kind: "server" },
+  { label: "Disk usage and network traffic", kind: "server" },
   { label: "Application logs and exceptions", kind: "logs" },
   { label: "GitHub Actions builds and deployments", kind: "delivery" },
   { label: "AWS EC2 CPU in CloudWatch", kind: "server" },
