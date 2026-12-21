@@ -4,6 +4,7 @@ import asyncio
 import http.client
 import ipaddress
 import logging
+import os
 import re
 import socket
 import ssl
@@ -194,6 +195,7 @@ def store_check(db, p, metrics, at):
     db.flush()
     evaluate(db, p, reading)
     trim(db, p)
+    p.queue_learning()
 
 
 def record_due(db_engine):
@@ -250,12 +252,27 @@ async def worker():
         await asyncio.sleep(0.1 if worked else 3)
 
 
-@asynccontextmanager
-async def lifespan(app):
+async def run_workers():
+    from .learning import trainer
+
     tasks = [asyncio.create_task(worker()) for _ in range(3)]
+    tasks.append(asyncio.create_task(trainer(engine)))
     try:
-        yield
+        await asyncio.gather(*tasks)
     finally:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    if os.getenv("SENTINEL_WORKERS") == "external":
+        yield
+        return
+    task = asyncio.create_task(run_workers())
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

@@ -24,6 +24,7 @@ FLOOR = {
     "cpu_pct": 1,
     "memory_pct": 1,
     "disk_pct": 1,
+    "db_pct": 1,
     "net_rx_bytes_s": 1024,
     "net_tx_bytes_s": 1024,
     "value": 1e-8,
@@ -50,8 +51,10 @@ def fit(project_id, source, metric, values):
     return center, scale, model
 
 
-def score(project_id, source, metric, points):
+def score(project_id, source, metric, points, saved=()):
     """Points are sorted (epoch, reading ID, measurement). Never split ties."""
+    from .learning import predict
+
     start = MIN_HISTORY
     while start < len(points) and points[start][0] == points[start - 1][0]:
         start += 1
@@ -59,15 +62,40 @@ def score(project_id, source, metric, points):
         end = min(len(points), start + BLOCK)
         while end < len(points) and points[end][0] == points[end - 1][0]:
             end += 1
-        earlier = points[max(0, start - HISTORY) : start]
-        center, scale, forest = fit(
-            project_id, source, metric, tuple(x[2] for x in earlier)
-        )
         batch = points[start:end]
-        deviations = [[(x - center) / scale] for _, _, x in batch]
-        scores = -forest.score_samples(deviations) if forest else [None] * len(batch)
-        for (at, rid, value), delta, raw in zip(batch, deviations, scores, strict=True):
-            distance = abs(delta[0])
+        versions = [
+            next(
+                (v for v in saved if v.last_id < rid and v.report["through"] < at), None
+            )
+            for at, rid, _ in batch
+        ]
+        # Evaluate only points that predate every eligible persisted version.
+        fallback = [p for p, v in zip(batch, versions, strict=True) if v is None]
+        if fallback:
+            earlier = points[max(0, start - HISTORY) : start]
+            center, scale, forest = fit(
+                project_id, source, metric, tuple(x[2] for x in earlier)
+            )
+            deviations = [[(x - center) / scale] for _, _, x in fallback]
+            scores = (
+                -forest.score_samples(deviations) if forest else [None] * len(fallback)
+            )
+            rolling = iter(zip(scores, deviations, strict=True))
+            baseline = {
+                "center": center,
+                "scale": scale,
+                "training": len(earlier),
+                "from": earlier[0][0],
+                "through": earlier[-1][0],
+            }
+        for (at, rid, value), version in zip(batch, versions, strict=True):
+            if version:
+                artifact = version.artifact
+                raw, distance = predict(artifact, value)
+            else:
+                artifact = baseline
+                raw, deviation = next(rolling)
+                distance = abs(deviation[0])
             unusual = raw is not None and raw >= 0.60 and distance >= 3
             extreme = distance >= 6
             yield {
@@ -76,12 +104,13 @@ def score(project_id, source, metric, points):
                 "origin": source,
                 "metric": metric,
                 "value": value,
-                "median": center,
-                "scale": scale,
+                "median": artifact["center"],
+                "scale": artifact["scale"],
+                "training": artifact["training"],
+                "from": artifact["from"],
+                "through": artifact["through"],
+                "version": version.id if version else None,
                 "score": round(float(raw), 4) if raw is not None else None,
-                "training": len(earlier),
-                "from": earlier[0][0],
-                "through": earlier[-1][0],
                 "reason": "forest" if unusual else "baseline" if extreme else None,
             }
         start = end
@@ -98,7 +127,7 @@ def recent(db, pid):
     )
 
 
-def analyze(pid, rows):
+def analyze(pid, rows, saved=None):
     groups = defaultdict(list)
     undated = 0
     reviews = {}
@@ -119,7 +148,9 @@ def analyze(pid, rows):
         last = None
         flagged = 0
         tested = 0
-        for point in score(pid, source, field, points):
+        for point in score(
+            pid, source, field, points, (saved or {}).get((source, field), ())
+        ):
             tested += 1
             last = point
             if point["reason"]:
@@ -148,6 +179,8 @@ def analyze(pid, rows):
 
 
 def review(db, p, rid, body):
+    from .learning import versions
+
     row = db.scalar(
         select(Observation).filter_by(project_id=p.id, id=rid).with_for_update()
     )
@@ -155,12 +188,13 @@ def review(db, p, rid, body):
         raise HTTPException(404, "Reading or metric not found.")
     if not any(
         x["reading"] == rid and x["metric"] == body.metric
-        for x in analyze(p.id, recent(db, p.id))["findings"]
+        for x in analyze(p.id, recent(db, p.id), versions(db, p.id))["findings"]
     ):
         raise HTTPException(
             409, "This finding is no longer in the current analysis. Refresh and retry."
         )
     row.reviews = {**(row.reviews or {}), body.metric: body.verdict}
+    p.queue_learning()
     alerts.audit(db, p, f"Reviewed {body.metric} on reading #{rid} · {body.verdict}")
     db.commit()
     return {"verdict": body.verdict}

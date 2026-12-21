@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     String,
+    TypeDecorator,
     UniqueConstraint,
     create_engine,
 )
@@ -100,6 +102,42 @@ class Project(Base):
     alert_rules: Mapped[dict | None] = mapped_column(JSON)
     alert_state: Mapped[dict | None] = mapped_column(JSON)
     connector: Mapped[dict | None] = mapped_column(JSON)
+    auto_train: Mapped[bool] = mapped_column(default=True, server_default="1")
+    training_due: Mapped[int | None] = mapped_column(BigInteger, index=True)
+
+    def queue_learning(self):
+        import time
+
+        if self.auto_train and self.training_due is None:
+            self.training_due = int(time.time()) + 60
+
+
+class ExactModel(TypeDecorator):
+    """A JSON string preserves float round trips through MySQL's JSON encoder."""
+
+    impl = JSON
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        return json.dumps(value, allow_nan=False, separators=(",", ":"))
+
+    def process_result_value(self, value, dialect):
+        return json.loads(value)
+
+
+class ModelVersion(Base):
+    __tablename__ = "model_versions"
+    __table_args__ = (Index("ix_project_version", "project_id", "id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE")
+    )
+    origin: Mapped[str] = mapped_column(String(10))
+    metric: Mapped[str] = mapped_column(String(24))
+    trained: Mapped[int] = mapped_column(BigInteger)
+    last_id: Mapped[int] = mapped_column()
+    report: Mapped[dict] = mapped_column(JSON)
+    artifact: Mapped[dict] = mapped_column(ExactModel)
 
 
 class Observation(Base):

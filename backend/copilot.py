@@ -26,6 +26,7 @@ TOPICS = {
     "latency_ms": "Response times or slow requests",
     "cpu_pct": "Processor utilization",
     "memory_pct": "Memory consumption",
+    "db_pct": "Database connection utilization",
     "disk_pct": "Disk space used",
     "net_rx_bytes_s": "Incoming traffic",
     "net_tx_bytes_s": "Outgoing traffic",
@@ -36,6 +37,7 @@ LABEL = {
     "latency_ms": "Latency",
     "cpu_pct": "CPU",
     "memory_pct": "Memory",
+    "db_pct": "Database connections",
     "disk_pct": "Disk usage",
     "net_rx_bytes_s": "Network received",
     "net_tx_bytes_s": "Network sent",
@@ -46,6 +48,7 @@ UNITS = {
     "latency_ms": " ms",
     "cpu_pct": "%",
     "memory_pct": "%",
+    "db_pct": "%",
     "disk_pct": "%",
     "net_rx_bytes_s": " B/s",
     "net_tx_bytes_s": " B/s",
@@ -64,6 +67,10 @@ STEPS = {
     "memory_pct": {
         "trend": "Check whether memory returns to its earlier range after load falls.",
         "capacity": "Compare the process working set with the host or container memory limit.",
+    },
+    "db_pct": {
+        "pool": "Compare connection pool size and idle sessions with the database connection limit.",
+        "trend": "Compare connection use with request volume and long-running transactions.",
     },
     "disk_pct": {
         "growth": "Compare disk usage with recent log growth, backups and retention schedules.",
@@ -101,6 +108,10 @@ def keyword(query):
     for key, pattern in [
         ("cpu_pct", r"\b(cpu|processor)\b"),
         ("memory_pct", r"\b(memory|ram)\b"),
+        (
+            "db_pct",
+            r"\b(database connections?|connections?|db pool|connection pool|sessions?)\b",
+        ),
         ("disk_pct", r"\b(disk|storage|filesystem|volume)\b"),
         ("net_rx_bytes_s", r"\b(received|incoming|inbound|ingress|download|rx)\b"),
         ("net_tx_bytes_s", r"\b(sent|outgoing|outbound|egress|upload|tx)\b"),
@@ -170,6 +181,8 @@ def investigate(query, rows, incidents, analysis, metric_name):
     def describe(row):
         m = row.metrics
         details = [label(k) + " " + show(k, m[k]) for k in FEATURES if k in m]
+        if "category" in m:
+            details.append("Category · " + m["category"])
         if "status" in m:
             details.append(f"HTTP {m['status']}")
         if "level" in m:

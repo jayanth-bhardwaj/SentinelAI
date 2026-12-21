@@ -11,7 +11,7 @@ from sqlalchemy.orm import defer
 from .database import Audit, Incident, Project
 from .metrics import FEATURES
 
-LIVE = {"website", "api", "aws", "github", "docker"}
+LIVE = {"website", "api", "aws", "github", "docker", "mysql", "pgsql", "azure", "rds"}
 FRESH_SECONDS = 300
 RECOVERY_COUNT = 2
 
@@ -22,6 +22,7 @@ class Rules(BaseModel):
     latency_ms: float | None = Field(default=2000, gt=0, le=86400000)
     cpu_pct: float | None = Field(default=90, gt=0, le=100)
     memory_pct: float | None = Field(default=90, gt=0, le=100)
+    db_pct: float | None = Field(default=None, gt=0, le=100)
     disk_pct: float | None = Field(default=None, gt=0, le=100)
     net_rx_bytes_s: float | None = Field(default=None, gt=0, le=1e15)
     net_tx_bytes_s: float | None = Field(default=None, gt=0, le=1e15)
@@ -87,7 +88,7 @@ def signals(metrics):
 
 def evaluate(db, p, row):
     # All callers hold the project write lock or have just inserted it.
-    freshness = 900 if row.origin == "aws" else FRESH_SECONDS
+    freshness = 900 if row.origin in {"aws", "azure", "rds"} else FRESH_SECONDS
     if row.origin not in LIVE or not 0 <= row.received - row.observed <= freshness:
         return
     config = rules(p)

@@ -6,20 +6,37 @@
 2. Select **ML Analytics**. Each chart shows a single source and measurement in chronological order. The dashed line represents the latest comparison median. Orange points indicate a deviation. Open a finding to see the value, baseline window, score and reading.
 3. Select **Investigate** or open an incident and select **Investigate with Copilot**. Review the evidence before acting. Each cited reading opens in **Readings**. If an older observation has left the dashboard window, the incident timeline may still retain its evidence.
 4. Ask **AI Copilot** questions such as “Which checks failed?”, “What was peak CPU?” or “Explain incident #12”. Questions are independent. Use an incident number for context. The current view displays up to eight exchanges. Switching views clears the conversation.
-5. Project owners can mark findings confirmed or expected. An expected finding is omitted from general Copilot anomaly summaries. Review status follows the measurement and metric until deletion or retention expiry. Changes are audited. Undoing a review returns it to the queue. Reviews do not modify trained models, alert thresholds or incident status.
+5. Project owners can mark findings confirmed or expected. An expected finding is omitted from general Copilot anomaly summaries. Review status follows the measurement and metric until deletion or retention expiry. Changes are audited. Undoing a review returns it to the queue. Review labels affect the next saved model. Alert rules and incident status stay independent.
 
 ## How scoring works
 
-Version 1 considers the 1,000 most recently received observations. It separates each source and each numeric field (latency in milliseconds, CPU, memory and disk percentages, inbound and outbound network rates in bytes per second or the configured custom value). Snapshots stay separate from live data. Numeric records without observation times are excluded. Incident rules continue to evaluate status and severity.
+Version 1 considers the 1,000 most recently received observations. It separates each source and each numeric field (latency in milliseconds, CPU, memory, database connection usage and disk percentages, inbound and outbound network rates in bytes per second or the configured custom value). Snapshots stay separate from live data. Numeric records without observation times are excluded. Incident rules continue to evaluate status and severity.
 
 The server computes scores when a user opens Analytics, when new readings arrive with that tab open and when Copilot investigates. A project can have anomalies without any threshold incident. Scoring alone sends no alerts and runs no corrective action.
 
-Each series starts with 24 earlier measurements. The next block of 64 measurements is evaluated against up to 128 preceding values. Equal timestamps stay on the same side of the comparison boundary. Blocks can grow to keep ties together. The comparison window advances after each block. New arrivals, late data and retention can change historical results.
+When no eligible saved model exists, rolling analysis starts with 24 earlier measurements. The next block of 64 measurements is evaluated against up to 128 preceding values. Equal timestamps stay on the same side of the comparison boundary. Blocks can grow to keep ties together. The comparison window advances after each block. New arrivals, late data and retention can change historical results.
 
-- The baseline is the median. The robust scale is the largest of 1.4826 times the median absolute deviation, 2% of the absolute baseline and a noise floor. Floors are 5 ms, 1 percentage point for CPU, memory and disk, 1,024 bytes per second for each network direction, and 0.00000001 for custom values.
+- The baseline is the median. The robust scale is the largest of 1.4826 times the median absolute deviation, 2% of the absolute baseline and a noise floor. Floors are 5 ms, 1 percentage point for CPU, memory, database connection usage and disk, 1,024 bytes per second for each network direction, and 0.00000001 for custom values.
 - A 32-tree Isolation Forest with seed 42 learns the normalized values. The displayed score is the negative of scikit-learn's score_samples result. A score of at least 0.60 and a distance of at least three robust scale units flags an unusual measurement. Higher scores mean the model isolated a point more easily. They have no probability interpretation.
 - The baseline also flags changes at least six scale units away, including shifts from a constant training series. Constant data gets no forest score. This is a statistical finding.
 - The charts space observations equally. Review timestamps for real elapsed time. Trends, seasonal shifts, source changes and uneven sampling can generate false positives or hide changes. The model uses individual signals and does not infer causality.
+
+## Model history
+
+Each project keeps up to three versions per source and numeric metric. The first fit requires 40 dated samples. The worker checks about a minute after a new observation or review and refits after 24 new observations in that stream or a change in eligible review labels. Project owners can **Pause retraining**, **Resume retraining** or use **Train now** to fit changed data sooner. Pausing leaves existing versions available for scoring. For older projects, use **Train now** or wait for a new measurement to queue the first check.
+
+1. Take the most recent 160 measurements in time order from the analysis window. Reserve the final fifth for comparison, moving tied timestamps into the later partition. Require at least 24 earlier examples after excluding confirmed anomalies.
+2. Compare median, distance-filtered forest and combined detection on the later data. The validation panel shows flag counts and matches on reviewed readings only. A flat training window uses the median alone. The comparison does not automatically choose a winner. Selected reviews are biased toward flagged readings and cannot measure overall accuracy.
+3. Refit on up to 128 recent eligible values, including the validation interval. Exclude confirmed anomalies. Keep expected and unreviewed readings eligible. Persist normalization parameters and a numeric representation of the one-dimensional forest as inert JSON. Each model is private to its project. The optional Copilot language model is independent and remains unchanged.
+4. For a later arrival, use the newest retained version whose training window ends before the observation timestamp and whose last arrival ID precedes this reading. Earlier or late-arriving data falls back to rolling scoring. A finding shows its source version or rolling window. As old versions expire, historical scores can change.
+
+The owner endpoint `POST /api/projects/{id}/models` accepts an `action` of `train`, `pause` or `resume` with the same authenticated request requirements as project writes. The analytics response exposes version summaries under `learning.streams`. The fitted parameters remain server-side. The worker and API share a project lock for training and ingestion. Owners lowering retention clear previous versions. Deleting a project deletes all its versions.
+
+## Drift and capacity
+
+Possible drift means the median of the last 12 values moved by at least three robust scale units from the previous 24–48 values. It may reflect an expected workload change. Check it against deploys, traffic and sampling changes.
+
+For CPU, memory, disk and database connection usage the dashboard can project the time a linear trend reaches 100%. It uses up to the last 60 observations with at least 12 distinct timestamps over at least ten minutes. A gap longer than one third of the interval suppresses the estimate. The fitted increase must be at least two percentage points with R² of 0.8 or higher. The projection starts from the final observed value and must fall within three times the observed span and seven days. It describes the recorded period, which can be historical. Saturation is possible before 100%. Bursty or seasonal workloads may behave very differently.
 
 ## Reproducible evaluation
 
@@ -28,9 +45,10 @@ Run `python -m backend.evaluate` from the repository root. The test series has 8
 | Method | Detected | False positives | Missed | Precision | Recall |
 |---|---:|---:|---:|---:|---:|
 | Six-unit baseline | 11 | 0 | 16 | 100% | 40.7% |
+| Distance-filtered forest | 20 | 4 | 7 | 83.3% | 74.1% |
 | Combined v1 | 20 | 4 | 7 | 83.3% | 74.1% |
 
-All matches are at the labelled sample itself. The benchmark measures point detection, not wall-clock notification latency. It cannot predict performance on an unlabelled production workload. Evaluate representative historical data before changing thresholds.
+All matches are at the labelled sample itself. The benchmark measures point detection on the rolling path only. It cannot predict performance on an unlabelled production workload. Evaluate representative historical data before changing thresholds.
 
 ## Local AI and safeguards
 

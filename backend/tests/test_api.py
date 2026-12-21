@@ -674,7 +674,13 @@ def test_connector_identity_and_live_alarms(engine):
 
 
 @pytest.mark.parametrize(
-    "source,target", [("aws", "us-east-1:i-0123456789abcdef0"), ("docker", "checkout")]
+    "source,target",
+    [
+        ("aws", "us-east-1:i-0123456789abcdef0"),
+        ("docker", "checkout"),
+        ("rds", "us-east-1:reporting"),
+        ("azure", "prod:app01"),
+    ],
 )
 def test_cloud_and_container(engine, source, target):
     import time
@@ -687,10 +693,10 @@ def test_cloud_and_container(engine, source, target):
     path = f"/api/projects/{p['id']}"
     key = a.post(path + "/key").json()["key"]
     now = int(time.time())
-    times = [now - 650, now - 350] if source == "aws" else [now - 90, now - 30]
+    times = [now - 650, now - 350] if source != "docker" else [now - 90, now - 30]
     rows = [
         {
-            "event_id": ("cpu-" if source == "aws" else "stats-") + str(t),
+            "event_id": ("cpu-" if source != "docker" else "stats-") + str(t),
             "timestamp": t,
             "cpu_pct": 96,
             **({"level": "ok", "memory_pct": 42} if source == "docker" else {}),
@@ -1097,3 +1103,216 @@ def test_monitoring_field_validation_and_ml(engine):
         "net_tx_bytes_s",
     }
     assert a.get(path).json()["incidents"] == []
+
+
+def test_training_feedback_and_ownership(engine):
+    from backend import learning
+    from backend.database import ModelVersion, Project
+
+    a, b = member(), member()
+
+    def reading(i):
+        return {"timestamp": 1700000000 + 60 * i, "latency_ms": 100 + i % 5}
+
+    project = a.post(
+        "/api/projects",
+        json={
+            "name": "Services",
+            "kind": "server",
+            "records": [reading(i) for i in reversed(range(50))],
+        },
+    ).json()
+    path = f"/api/projects/{project['id']}"
+
+    def command(action):
+        return a.post(path + "/models", json={"action": action}).json()
+
+    def history():
+        return a.get(path + "/analytics").json()["learning"]["streams"][0]["versions"]
+
+    def worker():
+        with Session(engine) as db:
+            p = db.get(Project, project["id"])
+            assert p.training_due
+            p.training_due = 1
+            db.commit()
+        assert learning.due(engine)
+        assert not learning.due(engine)
+
+    assert b.post(path + "/models", json={"action": "train"}).status_code == 404
+    worker()
+    (first,) = history()
+    assert not {"artifact", "feedback"} & first.keys()
+    assert (
+        first["validation"]["tested"] == 10 and first["validation"]["fit_count"] == 40
+    )
+    assert command("train") == {"saved": 0}
+    assert command("pause") == {"auto": False}
+    assert a.post(
+        path + "/import", json={"records": [{**reading(50), "latency_ms": 900}]}
+    ).is_success
+    finding = a.get(path + "/analytics").json()["findings"][0]
+    assert finding["version"] == first["id"] and finding["through"] < finding["at"]
+    assert a.get(path + "/analytics").json()["learning"]["due"] is None
+    assert command("resume") == {"auto": True}
+    worker()
+    assert history() == [first]
+    for verdict in ("confirmed", "expected", "unreviewed"):
+        assert a.post(
+            path + "/analytics/" + str(finding["reading"]),
+            json={"metric": "latency_ms", "verdict": verdict},
+        ).is_success
+        worker()
+        version = history()[0]
+        assert version["training"] == 51 - int(verdict == "confirmed")
+        assert version["validation"]["reviewed"] == int(verdict != "unreviewed")
+        assert version["expected"] == int(verdict == "expected")
+        assert version["validation"]["correct"]["combined"] == int(
+            verdict == "confirmed"
+        )
+    assert len(history()) == 3 and first not in history()
+    assert a.post(
+        path + "/import", json={"records": [reading(i) for i in range(51, 75)]}
+    ).is_success
+    worker()
+    assert history()[0]["training"] == 75
+    assert a.post(
+        path + "/retention", json={"readings": 1000, "confirm": True}
+    ).is_success
+    assert history() == []
+    assert command("train") == {"saved": 1}
+    assert a.delete(path).is_success
+    with Session(engine) as db:
+        assert db.scalar(select(ModelVersion)) is None
+
+
+def test_model_cutoffs_and_guardrails():
+    import numpy as np
+
+    from backend import analytics, learning
+
+    values = tuple(80 + i % 9 + 0.12 * i for i in range(50))
+    rows = [(60 * i, i, x, None) for i, x in enumerate(values)]
+    model = learning.compile_model(9, "file", "value", rows)
+    center, scale, forest = analytics.fit(9, "file", "value", values)
+    probes = [
+        center + scale * x
+        for cut in model["cuts"]
+        for x in (cut, np.nextafter(np.float32(cut), np.float32(np.inf)).item())
+    ]
+    scores = -forest.score_samples([[(v - center) / scale] for v in probes])
+    analytics.fit.cache_clear()
+    assert [learning.predict(model, v)[0] for v in probes] == scores.tolist()
+    assert learning.fit_version(1, "file", "value", rows[:39], None, True) is None
+    tied = [(1, i, x, None) for i, x in enumerate(values)]
+    assert learning.fit_version(1, "file", "value", tied, None, True) is None
+    assert learning.diagnostics("cpu_pct", tied)["forecast"] is None
+    growth = [(60 * i, i, 50 + 0.75 * i, None) for i in range(50)]
+    forecast = learning.diagnostics("disk_pct", growth)["forecast"]
+    assert forecast["at"] == 4000 and forecast["r2"] == 1
+    assert learning.diagnostics("latency_ms", growth)["forecast"] is None
+    assert (
+        learning.diagnostics("disk_pct", growth[:18] + growth[-1:])["forecast"] is None
+    )
+    shifted = [(60 * i, i, 20 if i < 38 else 70, None) for i in range(50)]
+    result = learning.diagnostics("db_pct", shifted)
+    assert result["shift"]["after"] == 70 and result["forecast"] is None
+
+
+@pytest.mark.parametrize("provider", ["pgsql", "mysql"])
+def test_database_reports(engine, provider):
+    import time
+
+    a = member()
+    cfg = {"target": "reporting", "provider": provider}
+    p = a.post(
+        "/api/projects", json={"name": "Inventory", "kind": "server", "connector": cfg}
+    ).json()
+    path = f"/api/projects/{p['id']}"
+    key = a.post(path + "/key").json()["key"]
+    now = int(time.time()) - 60
+
+    def row(i, ok):
+        t = now + i
+        return {
+            "event_id": f"db-{t}",
+            "timestamp": t,
+            **(
+                {"level": "ok", "db_pct": 45, "latency_ms": 3}
+                if ok
+                else {"level": "error"}
+            ),
+        }
+
+    def push(rows):
+        return a.post(
+            "/api/ingest",
+            json={**cfg, "records": rows},
+            headers={"Authorization": "Bearer " + key},
+        )
+
+    assert push([{**row(1, True), "password": "secret"}]).status_code == 422
+    assert push([{**row(1, True), "db_pct": 101}]).status_code == 422
+    assert a.post(path + "/report", json={**cfg, "records": [row(1, False)]}).is_success
+    assert not a.get(path).json()["incidents"]
+    assert push([row(1, False)]).json()["duplicates"] == 1
+    assert push([row(2, False), row(3, False)]).json()["accepted"] == 2
+    assert a.get(path).json()["incidents"][0]["origin"] == provider
+    assert push([row(4, True), row(5, True)]).is_success
+    assert a.get(path).json()["incidents"][0]["status"] == "Recovered"
+
+
+def test_connector_cli_formats_and_database_privacy(monkeypatch, capsys):
+    import json
+
+    import pymysql
+
+    from frontend.public import sentinel_connect as cli
+
+    date = "2026-01-01T00:00:00Z"
+
+    def run(*args):
+        if args[0] == "aws":
+            assert "AWS/RDS" in args and "Name=DBInstanceIdentifier,Value=appdb" in args
+            return json.dumps({"Datapoints": [{"Timestamp": date, "Average": 42}]})
+        assert "--metrics" in args and "Percentage CPU" in args
+        return json.dumps(
+            {
+                "value": [
+                    {
+                        "timeseries": [
+                            {
+                                "data": [
+                                    {"timeStamp": date, "average": 42},
+                                    {"average": None},
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr(cli, "run", run)
+    assert (
+        cli.aws("us-east-1:appdb", rds=True)
+        == cli.azure("group:machine")
+        == [{"cpu_pct": 42, "timestamp": 1767225600, "event_id": "cpu-1767225600"}]
+    )
+    for name in ("ALIAS", "HOST", "NAME", "USER", "PASSWORD"):
+        monkeypatch.setenv("SENTINEL_DB_" + name, "reporting")
+    monkeypatch.delenv("SENTINEL_DB_CA", raising=False)
+    with pytest.raises(SystemExit, match="CA"):
+        cli.database("reporting", "mysql")
+    monkeypatch.setenv("SENTINEL_DB_CA", "trusted.pem")
+    called = {}
+
+    def fail(**kwargs):
+        called.update(kwargs)
+        raise OSError("private diagnostics")
+
+    monkeypatch.setattr(pymysql, "connect", fail)
+    data = cli.database("reporting", "mysql")
+    assert called["ssl_verify_identity"] and called["ssl_verify_cert"]
+    assert data[0]["level"] == "error"
+    assert "private" not in str(data) + capsys.readouterr().err

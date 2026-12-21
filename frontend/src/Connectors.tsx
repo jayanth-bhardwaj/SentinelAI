@@ -1,10 +1,48 @@
 import { useState, type ComponentType } from "react";
-import { Download, Cloud, Boxes, GitBranch, FileCheck2 } from "lucide-react";
+import {
+  Download,
+  Cloud,
+  Boxes,
+  GitBranch,
+  FileCheck2,
+  Database,
+} from "lucide-react";
 import { api, stamp } from "./data";
 import type { Project, Kind, Connector } from "./guides";
 import "./connectors.css";
 
+const dbInfo = {
+  icon: Database,
+  field: "Database alias",
+  placeholder: "orders-prod",
+  pattern: /^[A-Za-z][A-Za-z0-9_-]{0,47}$/,
+  needs:
+    "Use a read-only monitoring account on the collector machine. Enter a short alias here. Never paste a connection string or password.",
+  metrics: "Connection capacity used, check latency and failed probes",
+};
 const providers = {
+  mysql: { ...dbInfo, name: "MySQL" },
+  pgsql: { ...dbInfo, name: "PostgreSQL" },
+  azure: {
+    name: "Azure Monitor",
+    icon: Cloud,
+    field: "Resource group and VM",
+    placeholder: "production:api-vm",
+    pattern: /^[A-Za-z0-9][A-Za-z0-9_.-]{0,89}:[A-Za-z0-9][A-Za-z0-9_-]{0,48}$/,
+    needs:
+      "Use Azure CLI with the right subscription and permission to read VM metrics. Provider charges may apply.",
+    metrics: "Average VM CPU utilization in five-minute intervals",
+  },
+  rds: {
+    name: "Amazon RDS",
+    icon: Database,
+    field: "AWS region and DB instance ID",
+    placeholder: "us-east-1:orders-prod",
+    pattern: /^[a-z]{2}(?:-[a-z]+)+-[0-9]:[a-zA-Z][a-zA-Z0-9-]{0,62}$/,
+    needs:
+      "Use AWS CLI with cloudwatch:GetMetricStatistics for your RDS instance. Provider charges may apply.",
+    metrics: "Average database CPU utilization in five-minute intervals",
+  },
   github: {
     name: "GitHub Actions",
     icon: GitBranch,
@@ -61,7 +99,9 @@ export function ConnectorFields({
   edit: (s?: Connector) => void;
 }) {
   const options: Connector["provider"][] =
-    kind === "server" ? ["aws", "docker"] : ["github"];
+    kind === "server"
+      ? ["mysql", "pgsql", "aws", "rds", "azure", "docker"]
+      : ["github"];
   const info = source && providers[source.provider];
   return (
     <>
@@ -125,7 +165,7 @@ export function ConnectorFields({
           </p>
           <p className="callout">
             Use one resource per project. The saved resource name cannot be
-            changed. Keep all credentials in your local CLI.
+            changed. Keep credentials on the collector machine.
           </p>
         </>
       )}
@@ -150,7 +190,7 @@ function safeReport(text: string, source: Connector): Summary {
       typeof r !== "object" ||
       !Number.isInteger(r.timestamp) ||
       typeof r.event_id !== "string" ||
-      !/^(run-\d+-\d+|stats-\d+|cpu-\d+)$/.test(r.event_id)
+      !/^(run-\d+-\d+|stats-\d+|db-\d+|cpu-\d+)$/.test(r.event_id)
     )
       throw Error("Invalid connector reading.");
     for (const [key, v] of Object.entries(r)) {
@@ -162,7 +202,14 @@ function safeReport(text: string, source: Connector): Summary {
       )
         continue;
       if (
-        !["timestamp", "cpu_pct", "memory_pct", "value"].includes(key) ||
+        ![
+          "timestamp",
+          "cpu_pct",
+          "memory_pct",
+          "value",
+          "db_pct",
+          "latency_ms",
+        ].includes(key) ||
         typeof v !== "number" ||
         !Number.isFinite(v)
       )
@@ -254,9 +301,34 @@ export function Connection({
         Download sentinel_connect.py
       </a>
       <p>
-        Use Python 3.11 or newer on a machine with the CLI configured.
-        Credentials stay on that machine.
+        Use Python 3.11 or newer on an authorized machine. Credentials stay on
+        that machine.
       </p>
+      {(provider === "mysql" || provider === "pgsql") && (
+        <>
+          <h3>Configure the local database probe</h3>
+          <Box
+            value={
+              provider === "pgsql"
+                ? 'python -m pip install "psycopg[binary]"'
+                : 'python -m pip install "PyMySQL[rsa]"'
+            }
+          />
+          <p>
+            Set <code>SENTINEL_DB_ALIAS</code> to <b>{target}</b>. Supply{" "}
+            <code>SENTINEL_DB_HOST</code>, <code>SENTINEL_DB_NAME</code>,{" "}
+            <code>SENTINEL_DB_USER</code> and <code>SENTINEL_DB_PASSWORD</code>{" "}
+            through the collector’s environment. For a remote server, set{" "}
+            <code>SENTINEL_DB_CA</code> to a trusted certificate file. Use{" "}
+            <code>SENTINEL_DB_PORT</code> for a custom port.
+          </p>
+          <p>
+            Each check includes connection setup and reads aggregate session
+            counts and the configured limit. Failed checks can also indicate a
+            permission or configuration problem.
+          </p>
+        </>
+      )}
       <h3>2. Collect a snapshot</h3>
       <Box value={command} />
       <p>
@@ -357,8 +429,11 @@ export function Connection({
         </p>
         <Box value={command + " --push --watch"} />
         <p>
-          Runs every {provider === "aws" ? "five minutes" : "minute"} until
-          interrupted. Use Ctrl+C to stop.{" "}
+          Runs every{" "}
+          {["aws", "azure", "rds"].includes(provider)
+            ? "five minutes"
+            : "minute"}{" "}
+          until interrupted. Use Ctrl+C to stop.{" "}
           {provider === "github"
             ? "GitHub projects default to an alert on the first failed run."
             : ""}

@@ -6,6 +6,7 @@ import math
 import os
 import re
 import subprocess
+import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +16,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 def run(*command):
     env = {**os.environ, "GH_PROMPT_DISABLED": "1", "AWS_PAGER": ""}
+    env = {k: v for k, v in env.items() if not k.startswith("SENTINEL_DB_")}
     env.pop("SENTINEL_KEY", None)
     env.pop("SENTINEL_INGEST", None)
     try:
@@ -85,13 +87,19 @@ def github_samples(data):
     return readings
 
 
-def aws(target):
-    if not re.fullmatch(
-        r"[a-z]{2}(?:-[a-z]+)+-\d:i-(?:[a-f0-9]{8}|[a-f0-9]{17})", target
-    ):
-        raise SystemExit(
-            "Use an AWS region and instance ID, e.g. us-east-1:i-0123456789abcdef0."
-        )
+def aws(target, rds=False):
+    if rds:
+        if not re.fullmatch(
+            r"[a-z]{2}(?:-[a-z]+)+-[0-9]:[a-zA-Z][a-zA-Z0-9-]{0,62}", target
+        ):
+            raise SystemExit("Use an AWS region and RDS instance identifier.")
+    else:
+        if not re.fullmatch(
+            r"[a-z]{2}(?:-[a-z]+)+-\d:i-(?:[a-f0-9]{8}|[a-f0-9]{17})", target
+        ):
+            raise SystemExit(
+                "Use an AWS region and instance ID, e.g. us-east-1:i-0123456789abcdef0."
+            )
     region, instance = target.split(":")
     end = int(time.time())
 
@@ -106,11 +114,12 @@ def aws(target):
             "--region",
             region,
             "--namespace",
-            "AWS/EC2",
+            "AWS/RDS" if rds else "AWS/EC2",
             "--metric-name",
             "CPUUtilization",
             "--dimensions",
-            "Name=InstanceId,Value=" + instance,
+            ("Name=DBInstanceIdentifier,Value=" if rds else "Name=InstanceId,Value=")
+            + instance,
             "--statistics",
             "Average",
             "--period",
@@ -131,6 +140,136 @@ def aws(target):
         }
         for point in data["Datapoints"]
     ]
+
+
+def azure(target):
+    if not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9_.-]{0,89}:[A-Za-z0-9][A-Za-z0-9_-]{0,48}", target
+    ):
+        raise SystemExit("Use a resource group and VM name separated by a colon.")
+    group, vm = target.split(":")
+    end = int(time.time())
+    data = json.loads(
+        run(
+            "az",
+            "monitor",
+            "metrics",
+            "list",
+            "--resource-group",
+            group,
+            "--resource-type",
+            "Microsoft.Compute/virtualMachines",
+            "--resource",
+            vm,
+            "--metrics",
+            "Percentage CPU",
+            "--interval",
+            "PT5M",
+            "--aggregation",
+            "Average",
+            "--start-time",
+            datetime.fromtimestamp(end - 7200, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "--end-time",
+            datetime.fromtimestamp(end, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "--output",
+            "json",
+            "--only-show-errors",
+        )
+    )
+    return [
+        {
+            "timestamp": epoch(p.get("timeStamp") or p.get("timestamp")),
+            "event_id": "cpu-" + str(epoch(p.get("timeStamp") or p.get("timestamp"))),
+            "cpu_pct": percent(p["average"]),
+        }
+        for metric in data["value"]
+        for series in metric.get("timeseries", metric.get("timeSeries", []))
+        for p in series["data"]
+        if p.get("average") is not None
+    ]
+
+
+def database(target, provider):
+    """Use local configuration only. An alias can never supply a DSN or SQL."""
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,47}", target):
+        raise SystemExit("Use a short database alias.")
+    if os.getenv("SENTINEL_DB_ALIAS") != target:
+        raise SystemExit("Set SENTINEL_DB_ALIAS to the selected project alias.")
+    host = os.getenv("SENTINEL_DB_HOST")
+    user = os.getenv("SENTINEL_DB_USER")
+    name = os.getenv("SENTINEL_DB_NAME")
+    if not all([host, user, name]):
+        raise SystemExit("Set SENTINEL_DB_HOST, SENTINEL_DB_NAME and SENTINEL_DB_USER.")
+    remote = host not in ("localhost", "127.0.0.1", "::1") and not (
+        provider == "pgsql" and host.startswith("/")
+    )
+    ca = os.getenv("SENTINEL_DB_CA")
+    if remote and not ca:
+        raise SystemExit("Set SENTINEL_DB_CA to the trusted CA file for remote TLS.")
+    port = int(os.getenv("SENTINEL_DB_PORT") or (3306 if provider == "mysql" else 5432))
+    if not 1 <= port <= 65535:
+        raise SystemExit("Choose a valid database port.")
+    cfg = {
+        "host": host,
+        "port": port,
+        "user": user,
+        "password": os.getenv("SENTINEL_DB_PASSWORD"),
+        "connect_timeout": 5,
+    }
+    try:
+        if provider == "mysql":
+            import pymysql
+
+            started = time.monotonic()
+
+            with (
+                pymysql.connect(
+                    **cfg,
+                    database=name,
+                    read_timeout=6,
+                    write_timeout=6,
+                    ssl_ca=ca,
+                    ssl_verify_cert=bool(ca),
+                    ssl_verify_identity=bool(ca),
+                ) as conn,
+                conn.cursor() as cur,
+            ):
+                cur.execute("SHOW GLOBAL STATUS LIKE 'Threads_connected'")
+                used = int(cur.fetchone()[1])
+                cur.execute("SELECT @@GLOBAL.max_connections")
+                limit = int(cur.fetchone()[0])
+        else:
+            import psycopg
+
+            started = time.monotonic()
+
+            with psycopg.connect(
+                **cfg,
+                dbname=name,
+                sslmode="verify-full" if ca else "disable",
+                sslrootcert=ca,
+                options="-c statement_timeout=5000 -c default_transaction_read_only=on",
+            ) as conn:
+                used, limit = conn.execute(
+                    "SELECT count(*), current_setting('max_connections')::int FROM pg_stat_activity WHERE backend_type = 'client backend'"
+                ).fetchone()
+    except ImportError:
+        raise SystemExit("Install the database driver shown in Connect.") from None
+    except Exception:  # noqa: BLE001 - driver exceptions may contain secrets
+        print(
+            "Database check failed. Verify availability, TLS and the monitoring account.",
+            file=sys.stderr,
+            flush=True,
+        )
+        data = {"level": "error"}
+    else:
+        data = {
+            "level": "ok",
+            "db_pct": percent(min(100, 100 * used / limit)),
+            "latency_ms": round((time.monotonic() - started) * 1000, 2),
+        }
+    at = int(time.time())
+    return [{"event_id": f"db-{at}", "timestamp": at, **data}]
 
 
 def percent(value):
@@ -224,7 +363,10 @@ def push(report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("provider", choices=["github", "aws", "docker"])
+    parser.add_argument(
+        "provider",
+        choices=["github", "aws", "docker", "mysql", "pgsql", "rds", "azure"],
+    )
     parser.add_argument("target")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--out", help="Write a new JSON report")
@@ -241,7 +383,17 @@ def main():
     target = args.target.lower() if provider == "github" else args.target
     while True:
         try:
-            samples = {"github": github, "aws": aws, "docker": docker}[provider](target)
+            if provider in {"mysql", "pgsql"}:
+                samples = database(target, provider)
+            elif provider == "rds":
+                samples = aws(target, rds=True)
+            else:
+                samples = {
+                    "github": github,
+                    "aws": aws,
+                    "docker": docker,
+                    "azure": azure,
+                }[provider](target)
             samples.sort(key=lambda s: s["timestamp"])
         except (
             ValueError,
@@ -276,7 +428,7 @@ def main():
             print("No readings available yet.", flush=True)
         if not args.watch:
             return
-        time.sleep(300 if provider == "aws" else 60)
+        time.sleep(300 if provider in {"aws", "rds", "azure"} else 60)
 
 
 if __name__ == "__main__":

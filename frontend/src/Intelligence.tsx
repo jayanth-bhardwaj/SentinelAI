@@ -15,6 +15,7 @@ import type { Project } from "./guides";
 import { type Metric, units, type Reading } from "./inspect";
 import { api, stamp } from "./data";
 import { providerName } from "./Connectors";
+import { ModelHistory, type Learning } from "./ModelHistory";
 import "./intelligence.css";
 
 type Verdict = "expected" | "confirmed" | "unreviewed";
@@ -26,6 +27,7 @@ type Finding = {
   value: number;
   median: number;
   scale: number;
+  version: number | null;
   score: number | null;
   training: number;
   from: number;
@@ -43,6 +45,7 @@ type Series = {
 };
 type Analysis = {
   model: string;
+  learning: Learning;
   minimum: number;
   readings: number;
   undated: number;
@@ -76,6 +79,7 @@ const labels = (p: Project) => ({
   latency_ms: "Response time",
   cpu_pct: "CPU",
   memory_pct: "Memory",
+  db_pct: "DB connections",
   disk_pct: "Disk usage",
   net_rx_bytes_s: "Network in",
   net_tx_bytes_s: "Network out",
@@ -188,6 +192,15 @@ export function Analytics({
       current = false;
     };
   }, [endpoint, latest, reload]);
+  useEffect(() => {
+    const due = report?.learning?.due;
+    if (!due) return;
+    const timer = setTimeout(
+      () => refresh((n) => n + 1),
+      Math.max(20000, Math.min(320000, due * 1000 - Date.now() + 17000)),
+    );
+    return () => clearTimeout(timer);
+  }, [report]);
   async function review(f: Finding, verdict: Verdict) {
     wait(true);
     fail("");
@@ -258,10 +271,10 @@ export function Analytics({
               <Activity />
               <h2>Waiting for numeric history</h2>
               <p>
-                Send dated latency, CPU, memory, disk, network or custom values.
-                Each source needs {report.minimum} earlier measurements before
-                the first comparison. Status codes and error levels use incident
-                rules.
+                Send dated latency, CPU, memory, disk, database connection
+                usage, network or custom values. Each source needs{" "}
+                {report.minimum} earlier measurements before the first
+                comparison. Status codes and error levels use incident rules.
               </p>
             </article>
           ) : (
@@ -301,13 +314,19 @@ export function Analytics({
               ))}
             </div>
           )}
+          <ModelHistory
+            data={report.learning}
+            project={project}
+            canWrite={canWrite}
+            refresh={() => refresh((n) => n + 1)}
+          />
           <details className="model-notes">
             <summary>How to read the scores</summary>
             <p>
               The dashed line is the latest training median. Orange points mark
-              changes. Each model uses 24–128 earlier samples of one metric and
-              source, then scores blocks of 64 in time order. Tied timestamps
-              stay together.
+              changes. Saved models score later arrivals with later timestamps.
+              Earlier history uses rolling windows of 24–128 prior samples in
+              blocks of 64. Tied timestamps stay together.
             </p>
             <p>
               Higher Isolation Forest scores indicate more unusual values. A
@@ -318,8 +337,9 @@ export function Analytics({
             </p>
             <p>
               Review labels are saved against the reading. Marking a change
-              expected removes it from Copilot’s default anomaly summary.
-              Reviews leave the model and incident rules unchanged.
+              expected removes it from Copilot’s default anomaly summary. Future
+              training excludes confirmed anomalies. Expected values remain
+              eligible. Incident rules are independent.
             </p>
           </details>
           <div className="between">
@@ -384,6 +404,7 @@ export function Analytics({
                 </span>
               </div>
               <small>
+                {f.version ? "Model #" + f.version + " · " : "Rolling · "}
                 {f.training} earlier samples · {stamp(f.from)} –{" "}
                 {stamp(f.through)}
               </small>

@@ -1,0 +1,31 @@
+# Running scheduled checks and training
+
+The private preview can sleep and requires browser authentication. For continuous operation, use an always-on host with MySQL 8, a stable HTTPS endpoint and a service supervisor. Allow only authorized users on this installation. Keep registration behind access controls. The examples here assume a Linux host with systemd and a TLS reverse proxy on the same machine.
+
+## Process layout
+
+By default the API starts three website check loops and one model training loop. For separate services, set `SENTINEL_WORKERS=external` on the API and start `python -m backend.worker` on the same application version and database. Run one worker process per installation. If the API restarts, the worker can continue writing observations and updating models. Due times live in MySQL. Resuming after downtime checks current conditions without inventing missing data.
+
+## Installation
+
+1. Prepare a dedicated unprivileged `sentinelai` account and group. Install the [Python environment and frontend build](../README.md#run-on-a-development-machine) under `/opt/sentinelai` with read and execute access for this user. Keep code and the virtual environment operator-owned. Deploy only the required components. Run migrations before starting any new application version. Take and verify a backup first.
+2. Configure a root-owned mode 0600 file at `/etc/sentinelai.env`. Set `DATABASE_URL` for the application database using the SQLAlchemy mysql+pymysql driver, `COOKIE_SECURE=true`, `SENTINEL_DEMO=false` and `SENTINEL_WORKERS=external`. Use encrypted connections to remote databases. Run `python -m alembic upgrade head` with separate migration credentials pointing to the same database, then check `python -m alembic current`. Keep monitoring source credentials on their respective collectors.
+3. Configure the HTTPS reverse proxy to forward only the intended host to 127.0.0.1 port 8100. Protect registration, enforce request limits and keep tokens and request bodies out of logs. Limit network access to the application database and control outbound access for website probes. Use a dedicated ingest path for authorized project keys.
+4. Review the two [example units](../deploy/systemd). From the repository root, install them on the deployment host.
+
+```sh
+sudo install -m 0644 deploy/systemd/sentinel-*.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now sentinel-api.service sentinel-worker.service
+sudo systemctl status sentinel-api.service sentinel-worker.service
+curl --fail http://127.0.0.1:8100/api/health
+```
+
+## Verify operation
+
+- Confirm sign-in over HTTPS. Add an authorized test website and verify the time of the next two readings while its dashboard is closed. Check the worker log with `journalctl -u sentinel-worker.service`. The API health endpoint alone cannot establish worker health.
+- Import 40 or more dated numeric samples in a test project. Allow about 60–90 seconds on an idle server. Verify the saved version under **ML Analytics**. Restart the API and verify the same version remains available.
+- Run any [source collectors](monitoring.md) under their own supervisors. Use one resource per project, short-lived provider credentials where available and a protected ingest key. Confirm a live event arrives and that duplicates are skipped. The connector exits on CLI or delivery failure. Restarting it cannot recover missed one-time readings.
+- Monitor service restarts, database space, stale observations and overdue jobs independently. `SELECT COUNT(*) FROM projects WHERE next_check < UNIX_TIMESTAMP() - 180 OR training_due < UNIX_TIMESTAMP() - 300` counts projects with delayed work. Investigate sustained delays. Set up backup restores, external paging and access reviews before relying on the installation for operations.
+
+To return to embedded scheduling, stop and disable the worker service, remove the external setting and restart the API. Downgrading the model migration deletes model history. Keep the database backup available for rollback.

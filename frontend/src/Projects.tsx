@@ -1,3 +1,4 @@
+import { LogAnalysis } from "./LogAnalysis";
 import { Analytics, Copilot, type Prompt } from "./Intelligence";
 import { Connection, ConnectorFields, valid, providerName } from "./Connectors";
 import { Security } from "./Security";
@@ -210,7 +211,8 @@ function Importer({
         pick(
           result.mapping.status
             ? "api"
-            : result.mapping.cpu_pct ||
+            : result.mapping.db_pct ||
+                result.mapping.cpu_pct ||
                 result.mapping.memory_pct ||
                 result.mapping.disk_pct ||
                 result.mapping.net_rx_bytes_s ||
@@ -295,8 +297,12 @@ function Importer({
             </p>
             <div className="chips">
               {active.includes("status") && <span>HTTP errors</span>}
+              {records.some((row) => row.category) && (
+                <span>Issue categories</span>
+              )}
               {active.includes("level") && <span>Event outcomes</span>}
               {active.includes("latency_ms") && <span>Response times</span>}
+              {active.includes("db_pct") && <span>DB connections</span>}
               {active.includes("cpu_pct") && <span>CPU usage</span>}
               {active.includes("memory_pct") && <span>Memory usage</span>}
               {active.includes("disk_pct") && <span>Disk usage</span>}
@@ -545,6 +551,11 @@ function Readings({ rows, p }: { rows: Entry[]; p: Project }) {
                 </td>
                 <td className={isError(r) ? "bad" : ""}>
                   {r.reason ? failure(r.reason) : names(r, p)}
+                  {r.category && (
+                    <span className="observation-field">
+                      Category · {r.category}
+                    </span>
+                  )}
                 </td>
               </tr>
             ))}
@@ -777,7 +788,8 @@ function Retention({
             onChange={(e) => confirm(e.target.checked)}
           />
           I understand that saving permanently removes readings and reviews
-          beyond the latest {fmt(count)}.
+          beyond the latest {fmt(count)} and clears saved models. Automatic
+          training can rebuild them from retained readings.
         </label>
       )}
     </section>
@@ -1215,7 +1227,10 @@ export function Projects({
       : age != null
         ? lastPush?.origin === "github"
           ? "Runs received"
-          : age > (lastPush?.origin === "aws" ? 900 : 300)
+          : age >
+              (["aws", "azure", "rds"].includes(lastPush?.origin || "")
+                ? 900
+                : 300)
             ? "Reporting stale"
             : "Receiving data"
         : rows.length
@@ -1682,6 +1697,12 @@ export function Projects({
                           : ""}
                       </p>
                       <Metrics rows={rows} project={p} />
+                      {(p.kind === "logs" ||
+                        rows.some(
+                          (r) =>
+                            r.category ||
+                            (r.origin === "file" && (r.status || r.level)),
+                        )) && <LogAnalysis rows={rows} inspect={inspectRow} />}
                       {!p.website && !p.connector && (
                         <article className="card pad">
                           <div className="between">

@@ -7,6 +7,7 @@ Metric = Literal[
     "cpu_pct",
     "memory_pct",
     "disk_pct",
+    "db_pct",
     "net_rx_bytes_s",
     "net_tx_bytes_s",
     "value",

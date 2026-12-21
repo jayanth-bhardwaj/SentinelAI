@@ -7,8 +7,8 @@ export const guides = {
   },
   server: {
     title: "Server or container",
-    show: "CPU, memory, disk usage and network traffic",
-    need: "Choose Docker for container metrics or AWS CloudWatch for EC2 CPU. You can also use the host collector or import a file.",
+    show: "CPU, memory, disk, network and database performance",
+    need: "Choose a database, cloud or container connector, or use the host collector. Each project tracks one resource.",
     next: "Use a separate project per machine. The host collector samples CPU, memory, disk space and incoming and outgoing network traffic.",
   },
   delivery: {
@@ -32,7 +32,7 @@ export const guides = {
 };
 export type Kind = keyof typeof guides;
 export type Connector = {
-  provider: "github" | "aws" | "docker";
+  provider: "github" | "aws" | "docker" | "mysql" | "pgsql" | "rds" | "azure";
   target: string;
 };
 export type Project = {

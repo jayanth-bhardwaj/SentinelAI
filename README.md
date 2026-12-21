@@ -7,15 +7,15 @@ Create an account and type a task to see suggestions as you go. Enter an authori
 
 Open a project's **Incidents** tab to adjust alert thresholds. The **Alert inbox** brings live failures, slow responses and resource alerts together. Review the readings, acknowledge the issue and follow recovery across checks.
 
-Use **Connect** to collect GitHub Actions results, AWS EC2 CPU samples or Docker health and resource data. Public GitHub runs can be imported in the browser. Other sources use a downloadable Python connector and the local provider CLI. **Security Center** shows sign-in activity, other active sessions and project keys.
+Use **Connect** to collect GitHub Actions results, AWS EC2 and RDS CPU, Azure VM CPU, MySQL and PostgreSQL connection usage and latency, or Docker health and resource data. Public GitHub runs can be imported in the browser. Other sources use a downloadable Python connector and a local provider CLI or database driver. **Security Center** shows sign-in activity, other active sessions and project keys.
 
 For server monitoring, type **disk** or **server**, select the server suggestion and create a project. Open **Connect** to download the collector. It measures CPU, memory, disk usage and network rates. You can import a CSV first and enable continuous reporting on a reachable installation.
 
-[System diagram and architecture](docs/architecture.md) · [Monitoring guide and API contract](docs/monitoring.md)
+[System diagram and architecture](docs/architecture.md) · [Monitoring guide and API contract](docs/monitoring.md) · [Background services](docs/deployment.md)
 
 Website checks run every minute while the server is awake. The private preview can sleep. File imports also work in the preview. External agents require a reachable installation. The simulator is disabled by default.
 
-Use **ML Analytics** to review unusual changes after 24 earlier dated measurements per source and metric. **AI Copilot** investigates project readings and incident evidence. The optional local language model helps interpret questions and select next checks. See [installation, model limits and evaluation](docs/intelligence.md).
+Use **ML Analytics** to review unusual changes after 24 earlier dated measurements per source and metric. At 40 dated readings, eligible streams get a saved model with chronological validation. Review findings, compare versions and check for drift and capacity trends. **AI Copilot** investigates project readings and incident evidence. The optional local language model helps interpret questions and select next checks. See [installation, model limits and evaluation](docs/intelligence.md).
 
 ## Run on a development machine
 
@@ -57,6 +57,7 @@ For simulator regression tests only, set `SENTINEL_DEMO=true` on the development
 
 - Run `python frontend/tests/incidents.py` on a disposable development instance to verify the live ingest and recovery flow. The test substitutes the desktop notification API so no system popups are sent.
 
+- Run `python frontend/tests/learning.py` to check database reports, training, model history, drift, capacity projections and log privacy.
 - Run `python frontend/tests/monitoring.py` to check host samples, incremental refresh, network history, rules, retention and log filters.
 
 - Run `python frontend/tests/connectors.py` on a disposable development instance to test connector setup, report validation and session revocation. It uses fixture data by default. `LIVE_PUBLIC_GITHUB=1` exercises the GitHub API in the browser.

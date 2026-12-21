@@ -7,6 +7,7 @@ export const signals = {
   level: "Severity or result",
   cpu_pct: "CPU (%)",
   memory_pct: "Memory (%)",
+  db_pct: "DB connections (%)",
   disk_pct: "Disk (%)",
   net_rx_bytes_s: "Network in (B/s)",
   net_tx_bytes_s: "Network out (B/s)",
@@ -16,6 +17,7 @@ export const metrics = [
   "latency_ms",
   "cpu_pct",
   "memory_pct",
+  "db_pct",
   "disk_pct",
   "net_rx_bytes_s",
   "net_tx_bytes_s",
@@ -26,6 +28,7 @@ export const units = {
   latency_ms: " ms",
   cpu_pct: "%",
   memory_pct: "%",
+  db_pct: "%",
   disk_pct: "%",
   net_rx_bytes_s: " B/s",
   net_tx_bytes_s: " B/s",
@@ -36,6 +39,7 @@ export type Field = keyof typeof signals;
 export type Mapping = Partial<Record<Field, string>>;
 export type Reading = Partial<Record<Exclude<Field, "level">, number>> & {
   level?: string;
+  category?: string;
 };
 export type Scan = {
   name: string;
@@ -89,6 +93,7 @@ const aliases: Record<Field, string[]> = {
     "mempercent",
     "ramusage",
   ],
+  db_pct: ["dbpct", "dbconnectionspercent", "dbconnectionspct"],
   disk_pct: ["diskpct", "diskusagepercent", "diskpercent", "diskusedpct"],
   net_rx_bytes_s: ["netrxbytess", "networkinbs", "bytesreceivedpersecond"],
   net_tx_bytes_s: ["nettxbytess", "networkoutbs", "bytessentpersecond"],
@@ -158,6 +163,27 @@ function parseField(key: Field, raw: unknown): number | string | undefined {
   if (key.endsWith("_pct") && (n < 0 || n > 100)) return;
   return n;
 }
+const classes: [string, RegExp][] = [
+  ["timeout", /\b(timeout|timed out|deadline exceeded)\b/i],
+  [
+    "access",
+    /\b(unauthorized|forbidden|access denied|permission denied|authentication failed)\b/i,
+  ],
+  [
+    "capacity",
+    /\b(out of memory|disk full|no space left|quota exceeded|too many connections)\b/i,
+  ],
+  ["database", /\b(sql|mysql|postgresql|database|deadlock|db)\b/i],
+  [
+    "connection",
+    /\b(connection (reset|refused|failed)|econnreset|econnrefused|dns|broken pipe)\b/i,
+  ],
+  ["availability", /\b(unavailable|bad gateway|offline)\b/i],
+  ["exception", /exception\b|traceback|panic\b/i],
+];
+function category(text: string) {
+  return classes.find(([, pattern]) => pattern.test(text))?.[0];
+}
 function parseLog(line: string) {
   const status = line.match(/"\s+([1-5]\d\d)\s+(?:\d+|-)/)?.[1];
   const level = line.match(
@@ -166,7 +192,7 @@ function parseLog(line: string) {
   const timestamp = line.match(
     /\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)/,
   )?.[0];
-  return { status, level, timestamp };
+  return { status, level, timestamp, category: category(line) };
 }
 export async function inspect(file: File): Promise<Scan> {
   if (file.size > 2 * 1024 * 1024)
@@ -286,7 +312,28 @@ export function projectRows(scan: Scan) {
       if (val !== undefined) Object.assign(row, { [key]: val });
       else if (source[col] != null && source[col] !== "") invalid++;
     }
-    if (Object.keys(row).some((k) => k !== "timestamp")) records.push(row);
+    if (Object.keys(row).some((k) => k !== "timestamp")) {
+      if (
+        row.level === "error" ||
+        row.level === "critical" ||
+        row.level === "warning" ||
+        (row.status ?? 0) >= 400
+      ) {
+        const message = [
+          source.message,
+          source.msg,
+          source.error,
+          source.exception,
+        ]
+          .filter((v) => typeof v === "string")
+          .join(" ");
+        const tag =
+          classes.find(([k]) => k === source.category)?.[0] ??
+          category(message);
+        if (tag) row.category = tag;
+      }
+      records.push(row);
+    }
   }
   return { records, invalid };
 }

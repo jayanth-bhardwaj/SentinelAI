@@ -19,6 +19,7 @@ const labels = {
   latency_ms: "High latency",
   cpu_pct: "High CPU usage",
   memory_pct: "High memory usage",
+  db_pct: "High database connection usage",
   disk_pct: "High disk usage",
   net_rx_bytes_s: "High incoming traffic",
   net_tx_bytes_s: "High outgoing traffic",
@@ -67,6 +68,8 @@ const guidance: Record<Signal, string> = {
     "Compare CPU use with incoming work and running processes on the reporting host.",
   memory_pct:
     "Check whether memory use keeps growing across deployments or returns to normal after a traffic peak.",
+  db_pct:
+    "Check session counts, connection pool limits and long-running transactions.",
   disk_pct:
     "Review free space, backup growth and log retention on the monitored volume.",
   net_rx_bytes_s:

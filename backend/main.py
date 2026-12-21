@@ -17,7 +17,7 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import alerts, analytics, copilot, github, projects, websites
+from . import alerts, analytics, copilot, github, learning, projects, websites
 from .database import ROOT, Audit, Login, Run, User, sessions
 from .simulator import Scenario, sample, snapshot
 
@@ -445,11 +445,21 @@ def import_report(pid: int, body: projects.Report, user: Actor, db: DB):
 
 @app.get("/api/projects/{pid}/analytics")
 def analytics_report(pid: int, user: Actor, db: DB):
-    projects.owned(db, user, pid)
+    project = projects.owned(db, user, pid)
     rows = analytics.recent(db, pid)
+    saved = learning.versions(db, pid)
     db.expunge_all()
     db.rollback()
-    return analytics.analyze(pid, rows)
+    return {
+        **analytics.analyze(pid, rows, saved),
+        "learning": learning.describe(project, rows, saved),
+    }
+
+
+@app.post("/api/projects/{pid}/models")
+def model_command(pid: int, body: learning.Command, user: Actor, db: DB):
+    limit_attempts(("training", user.id))
+    return learning.run_command(db, projects.owned(db, user, pid, True), body)
 
 
 @app.post("/api/projects/{pid}/analytics/{rid}")
@@ -463,10 +473,11 @@ def ask_copilot(pid: int, body: copilot.Question, user: Actor, db: DB):
     limit_attempts(("copilot", user.id))
     incidents = alerts.feed(db, user, pid)
     rows = analytics.recent(db, pid)
+    saved = learning.versions(db, pid)
     db.expunge_all()
     db.rollback()
     return copilot.investigate(
-        body, rows, incidents, analytics.analyze(pid, rows), project.metric_name
+        body, rows, incidents, analytics.analyze(pid, rows, saved), project.metric_name
     )
 
 

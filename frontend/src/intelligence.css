@@ -154,3 +154,71 @@
     font-size: 12px;
   }
 }
+.professional .learning,
+.professional .log-analysis {
+  margin: 20px 0;
+}
+.learning small,
+.log-analysis small {
+  display: block;
+  margin-top: 7px;
+  line-height: 1.5;
+}
+.learning .ml-actions select {
+  flex: 1 1 190px;
+  min-width: 0;
+}
+.learning .validation {
+  border-top: 1px solid var(--edge);
+  margin-top: 18px;
+  padding-top: 4px;
+}
+.learning h3 {
+  margin-top: 20px;
+}
+.compare-models {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(135px, 100%), 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+.compare-models > div,
+.log-peak,
+.change-note {
+  padding: 14px;
+  background: #0c141e;
+  border-radius: 9px;
+}
+.compare-models small:first-child {
+  margin: 0 0 6px;
+}
+.compare-models b {
+  color: var(--accent);
+}
+.change-note,
+.log-peak {
+  margin-top: 12px;
+  border-left: 3px solid #edaf59;
+}
+.change-note p:last-child {
+  margin-bottom: 0;
+}
+.log-peak button {
+  margin-top: 10px;
+}
+.issue-line,
+.log-analysis > .between {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+  align-items: center;
+}
+.issue-line {
+  border-bottom: 1px solid var(--edge);
+  padding: 14px 0;
+  font-size: 13px;
+}
+.issue-line b {
+  text-transform: capitalize;
+}

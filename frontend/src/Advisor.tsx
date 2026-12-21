@@ -6,7 +6,7 @@ import { guides, type Kind, type Connector } from "./guides";
 const matches: Record<Kind, RegExp> = {
   api: /\b(apis?|website|site|web|app|application|frontend|backend|http|endpoint|latency|uptime|url|django|react|fastapi|node|flask|wordpress|mobile)\b/i,
   server:
-    /\b(host|servers?|linux|windows|cpu|memory|ram|disk|network|bandwidth|storage|ec2|vps|containers?|docker|pod|vm|cluster|infrastructure|kubernetes|database|mysql|postgres|cloud|aws|azure)\b/i,
+    /\b(host|servers?|linux|windows|cpu|memory|ram|disk|network|bandwidth|storage|ec2|vps|containers?|docker|pod|vm|cluster|infrastructure|kubernetes|database|mysql|postgres|postgresql|rds|cloud|aws|azure)\b/i,
   delivery:
     /\b(git|github|gitlab|repositories|repository|repo|code|ci|cd|builds?|releases?|deployment|deploy|pipeline|jenkins|actions)\b/i,
   logs: /\b(logs?|exceptions?|severity|events?|security|failed|failures?|errors?|crashes?|signin|authentication)\b/i,
@@ -23,6 +23,10 @@ const examples: { label: string; kind: Kind }[] = [
   { label: "GitHub Actions builds and deployments", kind: "delivery" },
   { label: "AWS EC2 CPU in CloudWatch", kind: "server" },
   { label: "CSV sales and order trends", kind: "other" },
+  { label: "MySQL database connections and latency", kind: "server" },
+  { label: "PostgreSQL database connections and latency", kind: "server" },
+  { label: "Amazon RDS CPU in CloudWatch", kind: "server" },
+  { label: "Azure VM CPU in Azure Monitor", kind: "server" },
   { label: "Docker container resources", kind: "server" },
   { label: "GitLab CI pipeline failures", kind: "delivery" },
   { label: "Authentication errors in JSON logs", kind: "logs" },
@@ -98,6 +102,14 @@ export function Advisor({
   function hint(k: Kind): Connector | undefined {
     if (k === "delivery" && (repo || /github/i.test(query)))
       return { provider: "github", target: repo };
+    if (k === "server" && /\brds\b/i.test(query))
+      return { provider: "rds", target: "" };
+    if (k === "server" && /azure/i.test(query))
+      return { provider: "azure", target: "" };
+    if (k === "server" && /mysql/i.test(query))
+      return { provider: "mysql", target: "" };
+    if (k === "server" && /postgres/i.test(query))
+      return { provider: "pgsql", target: "" };
     if (k === "server" && /docker/i.test(query))
       return { provider: "docker", target: "" };
     if (k === "server" && /aws|ec2|cloudwatch/i.test(query))

@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 
 from . import alerts, websites
 from .alerts import audit as record
-from .database import Incident, Observation, Project
+from .database import Incident, ModelVersion, Observation, Project
 
 
 class Payload(BaseModel):
@@ -30,6 +30,19 @@ class Reading(Payload):
     cpu_pct: float | None = Field(default=None, ge=0, le=100)
     memory_pct: float | None = Field(default=None, ge=0, le=100)
     level: Literal["ok", "info", "warning", "error", "critical"] | None = None
+    db_pct: float | None = Field(default=None, ge=0, le=100)
+    category: (
+        Literal[
+            "timeout",
+            "database",
+            "access",
+            "availability",
+            "capacity",
+            "exception",
+            "connection",
+        ]
+        | None
+    ) = None
     disk_pct: float | None = Field(default=None, ge=0, le=100)
     net_rx_bytes_s: float | None = Field(default=None, ge=0, le=1e15)
     net_tx_bytes_s: float | None = Field(default=None, ge=0, le=1e15)
@@ -37,7 +50,9 @@ class Reading(Payload):
 
     @model_validator(mode="after")
     def signals(self):
-        if not self.model_dump(exclude={"timestamp", "event_id"}, exclude_none=True):
+        if not self.model_dump(
+            exclude={"timestamp", "event_id", "category"}, exclude_none=True
+        ):
             raise ValueError("Missing measurement")
         if self.timestamp is not None and self.timestamp > time.time() + 300:
             raise ValueError("Future timestamp")
@@ -64,7 +79,7 @@ class Monitor(Payload):
 
 
 class Connector(Payload):
-    provider: Literal["github", "aws", "docker"]
+    provider: Literal["github", "aws", "docker", "mysql", "pgsql", "azure", "rds"]
     target: str = Field(min_length=1, max_length=140)
 
     @model_validator(mode="after")
@@ -72,6 +87,10 @@ class Connector(Payload):
         patterns = {
             "github": r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}",
             "aws": r"[a-z]{2}(?:-[a-z]+)+-[0-9]:i-(?:[a-f0-9]{8}|[a-f0-9]{17})",
+            "mysql": r"[A-Za-z][A-Za-z0-9_-]{0,47}",
+            "pgsql": r"[A-Za-z][A-Za-z0-9_-]{0,47}",
+            "azure": r"[A-Za-z0-9][A-Za-z0-9_.-]{0,89}:[A-Za-z0-9][A-Za-z0-9_-]{0,48}",
+            "rds": r"[a-z]{2}(?:-[a-z]+)+-[0-9]:[a-zA-Z][a-zA-Z0-9-]{0,62}",
             "docker": r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}",
         }
         if not re.fullmatch(
@@ -113,7 +132,17 @@ class Report(Connector):
                     and (row.value is None or row.value >= 0)
                     and re.fullmatch(r"run-[0-9]+-[0-9]+", row.event_id)
                 )
-            elif self.provider == "aws":
+            elif self.provider in {"mysql", "pgsql"}:
+                valid = row.event_id == f"db-{row.timestamp}" and (
+                    (names == {"level"} and row.level == "error")
+                    or (
+                        names == {"level", "db_pct", "latency_ms"}
+                        and row.level == "ok"
+                        and row.db_pct is not None
+                        and row.latency_ms is not None
+                    )
+                )
+            elif self.provider in {"aws", "azure", "rds"}:
                 valid = (
                     names == {"cpu_pct"}
                     and row.cpu_pct is not None
@@ -281,6 +310,7 @@ def save_readings(db, p, rows, origin):
             for reading in pending.values():
                 alerts.evaluate(db, p, reading)
         trim(db, p)
+        p.queue_learning()
     return {"accepted": len(pending), "duplicates": len(rows) - len(pending)}
 
 
@@ -293,6 +323,9 @@ def set_retention(db, p, body):
     if body.readings < p.retention and not body.confirm:
         raise HTTPException(409, "Confirm the lower limit to remove older readings.")
     if body.readings != p.retention:
+        if body.readings < p.retention:
+            db.execute(delete(ModelVersion).where(ModelVersion.project_id == p.id))
+            p.queue_learning()
         p.retention = body.readings
         trim(db, p)
         record(db, p, f"Changed retention to {p.retention} readings")
@@ -396,6 +429,7 @@ def remove(db, user, pid):
     p = owned(db, user, pid, True)
     record(db, p, "Deleted")
     # Keep deletion atomic even on SQLite installations without FK enforcement.
+    db.execute(delete(ModelVersion).where(ModelVersion.project_id == pid))
     db.execute(delete(Observation).where(Observation.project_id == pid))
     db.execute(delete(Incident).where(Incident.project_id == pid))
     db.delete(p)

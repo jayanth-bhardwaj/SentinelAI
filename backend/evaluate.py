@@ -40,6 +40,7 @@ def evaluate():
         "scored": len(scores),
         "labelled_spikes": len(labels),
         "baseline": metrics(robust),
+        "forest": metrics({p["reading"] for p in scores if p["reason"] == "forest"}),
         "combined": metrics(hybrid),
     }
 

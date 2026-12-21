@@ -1,6 +1,6 @@
 # SentinelAI architecture
 
-SentinelAI runs as one FastAPI application serving a React and TypeScript dashboard, a JSON API and three background workers for scheduled HTTPS checks. SQLAlchemy stores project data in MySQL. Alembic manages schema changes.
+SentinelAI runs as one FastAPI application serving a React and TypeScript dashboard, a JSON API and background jobs for scheduled HTTPS checks and model training. The [background services](deployment.md) can also run in a separate process. SQLAlchemy stores project data in MySQL. Alembic manages schema changes.
 
 ```mermaid
 flowchart TD
@@ -10,13 +10,17 @@ flowchart TD
     API -->|Manage sites and schedules| Checks["HTTPS workers"]
     Checks --> Live["Live measurements"]
     Host["Host or HTTP collector"] --> Ingest["Project key and input validation"]
-    Connect["GitHub Actions, Docker or AWS connector"] --> Ingest
+    Connect["GitHub Actions, Docker, AWS, Azure, MySQL or PostgreSQL connector"] --> Ingest
     Ingest --> Live
     Live --> Store
     Live -->|Fresh samples| Rules["Incident rules"]
     Rules -->|Breaches and recovery| Store
-    Store -->|Authorized project history| ML["On-demand anomaly scoring"]
+    Store -->|Due project and review labels| Fit["Chronological validation and refit"]
+    Fit -->|Last three versions per stream| Store
+    Store -->|Dated history and saved models| ML["On-demand anomaly scoring"]
     Store -->|Readings and incident evidence| Help["Read-only Copilot"]
+    Store --> Trends["Drift and capacity trends"]
+    Trends --> View
     ML --> Help
     Model["Optional server-side Qwen"] -->|Topic or suggested check| Help
     Store --> View["Project API responses"]
@@ -39,7 +43,7 @@ flowchart TD
 
 The newest 1,000 observations by arrival ID form the dashboard and analysis window. The initial authenticated project GET loads this window. Later requests include `?after=<latest-reading-id>`. Responses include up to 1,000 newer rows in descending ID order, current rules, notifications, incident state and server time. An idle refresh has an empty readings array. The browser keeps a bounded list and discards it when switching projects. An inactive tab pauses ordinary polling unless desktop alerts are enabled.
 
-Project retention defaults to 10,000 observations. Owners can choose 1,000, 5,000 or 10,000. Lowering the limit deletes older observations and their anomaly reviews on confirmation. Incident evidence and account audit history are independent. Readings outside the dashboard window can remain stored without appearing in charts.
+Project retention defaults to 10,000 observations. Owners can choose 1,000, 5,000 or 10,000. Lowering the limit deletes older observations and their anomaly reviews on confirmation and clears saved models. New versions can be trained on retained data. Normal rolling expiry removes observations while independently retained model versions can still reflect their aggregate behavior. Incident evidence and account audit history are independent. Readings outside the dashboard window can remain stored without appearing in charts.
 
 ## Decisions and limits
 
