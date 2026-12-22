@@ -44,6 +44,7 @@ export type Learning = {
   due: number | null;
   minimum: number;
   refresh: number;
+  window: number;
   streams: Stream[];
 };
 const streamId = (s: Stream) => s.origin + "-" + s.metric;
@@ -120,8 +121,8 @@ export function ModelHistory({
       <p>
         The first version needs {data.minimum} dated readings per source and
         metric. Automatic training runs again after {data.refresh} new readings
-        or a change in review labels. Confirmed anomalies stay out of new
-        models.
+        within the latest {data.window} samples or a change in review labels.
+        Confirmed anomalies stay out of new models.
       </p>
       {canWrite && (
         <div className="ml-actions">

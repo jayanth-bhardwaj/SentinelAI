@@ -47,7 +47,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Downgrade schema."""
+    # MySQL uses the project index for its foreign key. Drop both with the table.
+    op.drop_table("incidents")
     op.drop_column("projects", "alert_state")
     op.drop_column("projects", "alert_rules")
-    op.drop_index("ix_incident_project_active", table_name="incidents")
-    op.drop_table("incidents")

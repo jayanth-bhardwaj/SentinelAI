@@ -1316,3 +1316,162 @@ def test_connector_cli_formats_and_database_privacy(monkeypatch, capsys):
     assert called["ssl_verify_identity"] and called["ssl_verify_cert"]
     assert data[0]["level"] == "error"
     assert "private" not in str(data) + capsys.readouterr().err
+
+
+def test_full_width_file_create_and_import_limits(engine):
+    owner = member()
+    record = {
+        "latency_ms": 1234.512312,
+        "cpu_pct": 97.455689,
+        "memory_pct": 80.888888,
+        "db_pct": 91.23456,
+        "disk_pct": 99.933455,
+        "net_rx_bytes_s": 123455.12345,
+        "net_tx_bytes_s": 495663.35555,
+        "status": 500,
+        "level": "error",
+        "category": "connection",
+        "value": 138509.121312,
+    }
+    records = [dict(timestamp=1700000000 + i, **record) for i in range(1000)]
+    response = owner.post(
+        "/api/projects",
+        json={"kind": "server", "name": "Wide measurements", "records": records},
+    )
+    assert len(response.request.content) > 256 * 1024
+    assert response.is_success
+    path = f"/api/projects/{response.json()['id']}"
+    assert len(owner.get(path).json()["readings"]) == 1000
+    batch = {"records": records}
+    assert owner.post(path + "/import", json=batch).json()["duplicates"] == 1000
+    records[0]["timestamp"] -= 1
+    assert owner.post(path + "/import", json=batch).json()["accepted"] == 1000
+    # A large body is only allowed on the two file upload endpoints.
+    assert owner.post(path + "/models", json=batch).status_code == 413
+    for destination in ("/api/projects", path + "/import"):
+        assert (
+            owner.post(destination, content=b"x" * (2 * 1024 * 1024 + 1)).status_code
+            == 413
+        )
+
+
+def test_docker_starting_breaks_both_streaks(engine):
+    import time
+
+    owner = member()
+    cfg = {"provider": "docker", "target": "api"}
+    project = owner.post(
+        "/api/projects", json={"name": "API", "kind": "server", "connector": cfg}
+    ).json()
+    path = f"/api/projects/{project['id']}"
+    key = owner.post(path + "/key").json()["key"]
+    start = int(time.time()) - 30
+
+    def push(offset, levels):
+        records = []
+        for t, level in enumerate(levels, start + offset):
+            sample = {"timestamp": t, "event_id": f"stats-{t}", "level": level}
+            if level != "error":
+                sample.update(cpu_pct=4, memory_pct=30)
+            records.append(sample)
+        result = owner.post(
+            "/api/ingest",
+            json={**cfg, "records": records},
+            headers={"Authorization": "Bearer " + key},
+        )
+        assert result.json()["accepted"] == len(records)
+        return owner.get(path).json()["incidents"]
+
+    assert push(0, ["error", "warning", "error"]) == []
+    (incident,) = push(3, ["error", "warning", "warning"])
+    assert incident["status"] == "Open" and incident["hits"] == 2
+    (incident,) = push(6, ["ok", "warning", "ok"])
+    assert incident["status"] == "Open"
+    (incident,) = push(9, ["ok"])
+    assert incident["status"] == "Recovered"
+    assert incident["evidence"]["healthy"]["at"] == start + 8
+    assert incident["evidence"]["recovery"]["at"] == start + 9
+
+
+def test_sparse_saved_model_scores_without_rolling_history(engine):
+    owner = member()
+    start = 1700000000
+    rows = [{"timestamp": start + i, "cpu_pct": 22} for i in range(40)]
+    project = owner.post(
+        "/api/projects", json={"name": "Sparse", "kind": "server", "records": rows}
+    ).json()
+    path = f"/api/projects/{project['id']}"
+    assert owner.post(path + "/models", json={"action": "train"}).json()["saved"] == 1
+    # Evict every CPU value the model saw. A tied or late point is ineligible.
+    records = [{"timestamp": start + 40, "level": "info"}] * 997 + [
+        {"timestamp": start + 38, "cpu_pct": 95},
+        {"timestamp": start + 39, "cpu_pct": 97},
+        {"timestamp": start + 40, "cpu_pct": 99},
+    ]
+    assert (
+        owner.post(path + "/import", json={"records": records}).json()["accepted"]
+        == 1000
+    )
+    report = owner.get(path + "/analytics").json()
+    (stream,) = report["series"]
+    assert stream["tested"] == 1 and stream["count"] == 3
+    (finding,) = report["findings"]
+    assert finding["version"] == report["learning"]["streams"][0]["versions"][0]["id"]
+    assert finding["value"] == 99 and finding["training"] == 40
+    assert finding["baseline_flagged"] and finding["reason"] == "baseline"
+
+
+def test_backfills_outside_model_window_do_not_retrain():
+    from backend import learning
+
+    samples = [(1700000000 + i, i, 22, None) for i in range(1, 161)]
+    old = learning.fit_version(1, "file", "cpu_pct", samples, None, True)
+    backfill = [(1680000000 + i, 200 + i, 44, None) for i in range(24)]
+    mixed = backfill + samples
+    assert learning.new_samples(mixed, old) == 0
+    for manual in (True, False):
+        assert learning.fit_version(1, "file", "cpu_pct", mixed, old, manual) is None
+    mixed.append((1700000161, 224, 23, None))
+    assert learning.new_samples(mixed, old) == 1
+    assert learning.fit_version(1, "file", "cpu_pct", mixed, old, False) is None
+    assert learning.fit_version(1, "file", "cpu_pct", mixed, old, True) is not None
+
+
+def test_detector_explanations_match_decisions(engine, monkeypatch):
+    import random
+
+    from backend import model
+
+    monkeypatch.setattr(model, "load", lambda: None)
+    rng = random.Random(42)
+    records = [
+        {"timestamp": 1700000000 + i, "latency_ms": 100 + rng.gauss(0, 8)}
+        for i in range(1, 129)
+    ]
+    records.extend(
+        [
+            {"timestamp": 1700000129, "latency_ms": 136},
+            {"timestamp": 1700000130, "latency_ms": 900},
+        ]
+    )
+    owner = member()
+    p = owner.post(
+        "/api/projects", json={"name": "Detectors", "kind": "api", "records": records}
+    ).json()
+    path = f"/api/projects/{p['id']}"
+    findings = owner.get(path + "/analytics").json()["findings"]
+    for value, expected, text in [
+        (136, False, "Only Isolation Forest"),
+        (900, True, "both flagged"),
+    ]:
+        f = next(f for f in findings if f["value"] == value)
+        assert f["reason"] == "forest" and f["baseline_flagged"] is expected
+        response = owner.post(
+            path + "/copilot",
+            json={
+                "question": "Explain latency",
+                "metric": "latency_ms",
+                "reading": f["reading"],
+            },
+        )
+        assert text in response.json()["facts"][0]

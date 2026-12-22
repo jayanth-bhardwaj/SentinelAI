@@ -36,7 +36,7 @@ flowchart TD
 - Uploaded monitoring files are parsed in the browser. The API stores mapped measurements and approved outcome labels. Raw log lines and original files stay off the server. A project name can be derived from the filename, so review it before saving.
 - The collector measures the computer where it runs. Each project key represents one API stream. Use one project per monitored host or service. The cloud preview requires browser authentication. Use snapshot import there.
 - Website workers claim a due slot, perform the check outside the database transaction and recheck the claim before storing it. Scheduled checking needs an awake server. Host reporting also needs a running collector and a reachable ingest endpoint.
-- Live ingestion and the resulting incident updates share a transaction. A project lock serializes writes. Reusing an event ID while its observation is retained suppresses duplicate samples. Historical imports do not trigger incident alerts.
+- Live ingestion and the resulting incident updates share a transaction. A project lock serializes writes. MySQL connections use READ COMMITTED so a request waiting for that lock sees the preceding writer’s committed readings and model versions. Reusing an event ID while its observation is retained suppresses duplicate samples. Historical imports do not trigger incident alerts.
 - The simulator is disabled by default. Local development requires an explicit server setting and a separate demo session. Simulation data never enters registered projects.
 
 ## Storage and refresh

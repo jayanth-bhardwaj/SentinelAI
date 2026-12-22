@@ -82,10 +82,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Downgrade schema."""
-    op.drop_index(op.f("ix_user_sessions_user_id"), table_name="user_sessions")
     op.drop_table("user_sessions")
-    op.drop_index(op.f("ix_simulation_runs_user_id"), table_name="simulation_runs")
     op.drop_table("simulation_runs")
-    op.drop_index(op.f("ix_audit_logs_user_id"), table_name="audit_logs")
     op.drop_table("audit_logs")
     op.drop_table("users")

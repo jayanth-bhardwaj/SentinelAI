@@ -46,7 +46,7 @@ Install the development dependencies with `python -m pip install -r backend/requ
 
 For simulator regression tests only, set `SENTINEL_DEMO=true` on the development API, restart it and visit `/?demo=1`. Regular sign-in stays separate. Keep this setting disabled on shared deployments.
 
-- `python -m pytest -q backend/tests` uses isolated SQLite databases and synthetic scenarios.
+- `python -m pytest -q backend/tests` uses isolated SQLite databases and synthetic scenarios. To include the MySQL regression test, set `SENTINEL_TEST_MYSQL_URL` to a SQLAlchemy URL for a disposable MySQL 8 server with database creation and removal privileges. The test creates a random schema, verifies a full upgrade, rollback and re-upgrade, checks overlapping imports and training requests, then removes that test schema. Without this variable, pytest skips the MySQL test.
 - `python -m alembic check` compares MySQL with the current models.
 - `npm --prefix frontend run build` type-checks and bundles the console.
 - Run the browser smoke test against a disposable development instance. Install Playwright with `python -m pip install playwright psutil` and `python -m playwright install chromium`. Then run `python frontend/tests/smoke.py`. It creates test records and checks the desktop and mobile flows. SENTINEL_TEST_URL overrides the default localhost URL.

@@ -1,6 +1,7 @@
 """End-to-end ML and Copilot checks against a disposable instance."""
 
 import os
+import random
 from pathlib import Path
 from secrets import token_hex
 
@@ -68,6 +69,28 @@ def check(browser):
     click("Delete project")
     click("Confirm")
     expect(page.get_by_text("What do you want to monitor?")).to_be_visible()
+    # Dense imports must work even when mapped JSON exceeds 256 KiB.
+    page.get_by_text("Inspect a file", exact=True).click()
+    rng = random.Random(42)
+    csv = "timestamp,latency_ms,cpu_pct,memory_pct,db_pct,disk_pct,net_rx_bytes_s,net_tx_bytes_s,status,level,category,value\n"
+    for i in range(1000):
+        latency = 100 + rng.gauss(0, 8) if i < 128 else 136 if i == 128 else 100
+        csv += f"{1700000000 + i},{latency},97.455689111,80.888888111,91.23456111,99.933455111,123455.12345111,495663.35555111,500,error,connection,138509.121312111\n"
+    page.get_by_label("Choose a file").set_input_files(
+        {"name": "Wide.csv", "mimeType": "text/csv", "buffer": csv.encode()}
+    )
+    with page.expect_response(
+        lambda r: r.url.endswith("/api/projects") and r.request.method == "POST"
+    ) as saved:
+        click("Create and import")
+    assert len(saved.value.request.post_data_buffer) > 256 * 1024 and saved.value.ok
+    click("ML Analytics")
+    only = page.locator(".finding").filter(has_text="136 ms")
+    expect(only).to_contain_text("Isolation Forest only", timeout=40000)
+    only.get_by_role("button", name="Investigate").click()
+    expect(page.locator(".answer")).to_contain_text(
+        "Only Isolation Forest", timeout=50000
+    )
     assert not errors, errors
     print("ML, labels, Copilot, citations, mobile and project deletion passed.")
 

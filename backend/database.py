@@ -14,6 +14,7 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
 )
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,7 +31,12 @@ def connect():
         database="sentinel",
         query={"charset": "utf8mb4"},
     )
-    return create_engine(url, pool_pre_ping=True, pool_recycle=1800)
+    # The session lookup precedes the project lock. Once the lock is acquired,
+    # imports and training must see commits made while waiting for that lock.
+    options = {}
+    if make_url(url).get_backend_name() in {"mysql", "mariadb"}:
+        options["isolation_level"] = "READ COMMITTED"
+    return create_engine(url, pool_pre_ping=True, pool_recycle=1800, **options)
 
 
 class Base(DeclarativeBase):

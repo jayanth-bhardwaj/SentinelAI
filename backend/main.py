@@ -1,4 +1,5 @@
 import os
+import re
 import time
 from collections import defaultdict, deque
 from hashlib import sha256
@@ -48,15 +49,20 @@ async def guards(request: Request, call_next):
             and request.url.path != "/api/ingest"
         ) or request.headers.get("sec-fetch-site") == "cross-site":
             return JSONResponse({"detail": "Request origin rejected"}, 403)
+        path = request.url.path
+        if request.method == "POST" and re.fullmatch(
+            r"/api/projects(?:/[0-9]+/import)?", path
+        ):
+            # Both file import routes accept up to 1,000 normalized records.
+            limit = 2 * 1024 * 1024
+        elif path.startswith("/api/projects"):
+            limit = 256 * 1024
+        elif path == "/api/ingest":
+            limit = 16 * 1024
+        else:
+            limit = 4096
         if (
-            int(request.headers.get("content-length", "0"))
-            > (
-                262144
-                if request.url.path.startswith("/api/projects")
-                else 16384
-                if request.url.path == "/api/ingest"
-                else 4096
-            )
+            int(request.headers.get("content-length", "0")) > limit
             or "transfer-encoding" in request.headers
         ):
             return JSONResponse({"detail": "Payload too large"}, 413)

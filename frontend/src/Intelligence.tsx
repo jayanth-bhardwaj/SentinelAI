@@ -32,6 +32,7 @@ type Finding = {
   training: number;
   from: number;
   through: number;
+  baseline_flagged: boolean;
   reason: "forest" | "baseline" | null;
   review?: Verdict;
 };
@@ -107,8 +108,9 @@ function Trend({
     )
     .sort((a, b) => a.timestamp! - b.timestamp! || a.id - b.id);
   const values = data.map((r) => r[series.metric]!);
-  const low = Math.min(...values),
-    high = Math.max(...values);
+  const range = series.latest ? [...values, series.latest.median] : values;
+  const low = Math.min(...range),
+    high = Math.max(...range);
   const y = (v: number) =>
     high === low ? 40 : 70 - (60 * (v - low)) / (high - low);
   const x = (i: number) => 8 + (464 * i) / Math.max(1, data.length - 1);
@@ -382,7 +384,9 @@ export function Analytics({
               <p>
                 {origin(f.origin)} · {stamp(f.at)} ·{" "}
                 {f.reason === "forest"
-                  ? "Isolation Forest and baseline"
+                  ? f.baseline_flagged
+                    ? "Isolation Forest and baseline"
+                    : "Isolation Forest only"
                   : "Baseline shift"}
               </p>
               <div className="ml-stats">

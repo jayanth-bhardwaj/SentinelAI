@@ -51,15 +51,20 @@ def fit(project_id, source, metric, values):
     return center, scale, model
 
 
+def detectors(raw, distance):
+    """Use the same thresholds for scoring, validation and explanations."""
+    return raw is not None and raw >= 0.60 and distance >= 3, distance >= 6
+
+
 def score(project_id, source, metric, points, saved=()):
     """Points are sorted (epoch, reading ID, measurement). Never split ties."""
     from .learning import predict
 
-    start = MIN_HISTORY
-    while start < len(points) and points[start][0] == points[start - 1][0]:
-        start += 1
+    # A saved model can score even the first visible point. Only rolling fits
+    # require 24 prior measurements in the current dashboard window.
+    start = 0
     while start < len(points):
-        end = min(len(points), start + BLOCK)
+        end = min(len(points), MIN_HISTORY if start == 0 else start + BLOCK)
         while end < len(points) and points[end][0] == points[end - 1][0]:
             end += 1
         batch = points[start:end]
@@ -69,9 +74,9 @@ def score(project_id, source, metric, points, saved=()):
             )
             for at, rid, _ in batch
         ]
-        # Evaluate only points that predate every eligible persisted version.
+        # Fit a rolling baseline only for points without a usable version.
         fallback = [p for p, v in zip(batch, versions, strict=True) if v is None]
-        if fallback:
+        if start and fallback:
             earlier = points[max(0, start - HISTORY) : start]
             center, scale, forest = fit(
                 project_id, source, metric, tuple(x[2] for x in earlier)
@@ -92,12 +97,13 @@ def score(project_id, source, metric, points, saved=()):
             if version:
                 artifact = version.artifact
                 raw, distance = predict(artifact, value)
+            elif not start:
+                continue
             else:
                 artifact = baseline
                 raw, deviation = next(rolling)
                 distance = abs(deviation[0])
-            unusual = raw is not None and raw >= 0.60 and distance >= 3
-            extreme = distance >= 6
+            unusual, extreme = detectors(raw, distance)
             yield {
                 "reading": rid,
                 "at": at,
@@ -111,6 +117,7 @@ def score(project_id, source, metric, points, saved=()):
                 "through": artifact["through"],
                 "version": version.id if version else None,
                 "score": round(float(raw), 4) if raw is not None else None,
+                "baseline_flagged": extreme,
                 "reason": "forest" if unusual else "baseline" if extreme else None,
             }
         start = end

@@ -64,7 +64,7 @@ On a reachable deployment set `SENTINEL_INGEST` to its HTTPS /api/ingest endpoin
 
 Project keys are write-only. Report labels must match the saved provider and resource, but are supplied by the sender. Use one trusted source per project. Repeated retained IDs are skipped across snapshot and live delivery. The browser report endpoint is `POST /api/projects/{id}/report`. Both it and live ingestion accept the collector's report format. Data from CLI tools is normalized before upload. GitHub workflow logs, credentials and raw process information are excluded.
 
-The live alert engine tracks connector readings separately from generic API and website data. For CloudWatch and Azure Monitor, SentinelAI allows up to 15 minutes of delay and 15 minutes between points. GitHub uses the standard five-minute freshness window for each incoming event, with no gap reset between runs. A new GitHub project defaults to one breach for alerting. Two healthy results still confirm recovery. All workflows in a repository share this stream. Polling can miss runs in busy repositories. An idle repository, a missing resource or a stopped collector is not itself an incident.
+The live alert engine tracks connector readings separately from generic API and website data. For CloudWatch and Azure Monitor, SentinelAI allows up to 15 minutes of delay and 15 minutes between points. GitHub uses the standard five-minute freshness window for each incoming event, with no gap reset between runs. A new GitHub project defaults to one breach for alerting. Two healthy results still confirm recovery. A Docker health status of `starting` resets the failure and recovery counts. An existing failure incident stays open until two consecutive healthy checks arrive. All workflows in a repository share this stream. Polling can miss runs in busy repositories. An idle repository, a missing resource or a stopped collector is not itself an incident.
 
 ## Account security
 
@@ -106,7 +106,7 @@ The authenticated project GET returns `rules`, `incidents` and a workspace-wide 
 
 ## File import
 
-Use **Inspect a file** to review a CSV, TSV, JSON array of flat records, JSONL, NDJSON, LOG or TXT file. Limits are 2 MB, 1,000 rows and 80 selectable columns. Export a spreadsheet to CSV first. Code archives and documents are not runtime data. Keep credentials, personal data and confidential information out of the development preview.
+Use **Inspect a file** to review a CSV, TSV, JSON array of flat records, JSONL, NDJSON, LOG or TXT file. Limits are 2 MiB, 1,000 rows and 80 selectable columns. Both project creation and file import accept up to 2 MiB of mapped JSON. Configure your reverse proxy to allow this size on those two routes. Export a spreadsheet to CSV first. Code archives and documents are not runtime data. Keep credentials, personal data and confidential information out of the development preview.
 
 Review the suggested mapping and units. Only the mapped numbers, approved severity labels, timestamps and project details are submitted. The filename suggests a project name, which you may change. Skipping all measurements in a row excludes it. A row without a timestamp counts toward summary statistics and is omitted from the trend. Use Unix seconds or milliseconds, ISO dates or timezone-qualified ISO timestamps. The service stores second precision. Importing the same normalized batch in the same order skips duplicates while retained. Reordered or overlapping batches may duplicate observations.
 

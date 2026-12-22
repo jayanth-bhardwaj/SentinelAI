@@ -61,7 +61,5 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Downgrade schema."""
-    op.drop_index("ix_project_recent", table_name="observations")
     op.drop_table("observations")
-    op.drop_index(op.f("ix_projects_owner_id"), table_name="projects")
     op.drop_table("projects")

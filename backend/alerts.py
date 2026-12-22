@@ -110,6 +110,14 @@ def evaluate(db, p, row):
         threshold = incident.evidence["threshold"] if incident else config[signal]
         if threshold is None or threshold is False:
             continue
+        if (
+            signal == "failures"
+            and row.origin == "docker"
+            and row.metrics.get("level") == "warning"
+        ):
+            # Starting is inconclusive. Break both streaks and keep open incidents.
+            state[key] = {"at": row.observed}
+            continue
         breach = failed if failed is not None else value >= threshold
         # Long gaps must not join two unrelated streaks.
         if row.observed - tracker.get("at", 0) > freshness and row.origin != "github":

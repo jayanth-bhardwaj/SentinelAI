@@ -22,6 +22,7 @@ from .metrics import FEATURES
 
 MINIMUM = 40
 REFRESH = 24
+WINDOW = 160
 VERSIONS = 3
 log = logging.getLogger(__name__)
 
@@ -90,8 +91,7 @@ def compare(artifact, holdout):
     reviewed = 0
     for _, _, v, review in holdout:
         raw, distance = predict(artifact, v)
-        baseline = distance >= 6
-        forest = raw is not None and raw >= 0.60 and distance >= 3
+        forest, baseline = analytics.detectors(raw, distance)
         if review in ("confirmed", "expected"):
             reviewed += 1
         for name, guess in (
@@ -191,11 +191,16 @@ def versions(db, pid):
     return result
 
 
+def new_samples(samples, previous):
+    # Backfills older than the validation window cannot change either fit.
+    return sum(row[1] > previous.last_id for row in samples[-WINDOW:])
+
+
 def fit_version(pid, origin, metric, samples, previous, manual):
     if len(samples) < MINIMUM:
         return None
     # Keep a chronological holdout and all tied timestamps together.
-    window = samples[-160:]
+    window = samples[-WINDOW:]
     split = len(window) * 4 // 5
     while split and window[split - 1][0] == window[split][0]:
         split -= 1
@@ -208,7 +213,7 @@ def fit_version(pid, origin, metric, samples, previous, manual):
     digest = hashlib.sha256(json.dumps(reviews).encode()).hexdigest()
     last_id = max(s[1] for s in samples)
     if previous and previous.report["feedback"] == digest:
-        added = sum(p[1] > previous.last_id for p in samples)
+        added = new_samples(window, previous)
         if added == 0 or (not manual and added < REFRESH):
             return None
     test_model = compile_model(pid, origin, metric, train)
@@ -331,9 +336,7 @@ def describe(p, rows, saved):
                     }
                     for v in history
                 ],
-                "new": sum(row[1] > history[0].last_id for row in samples)
-                if history
-                else len(samples),
+                "new": new_samples(samples, history[0]) if history else len(samples),
                 **diagnostics(metric, samples),
             }
         )
@@ -342,5 +345,6 @@ def describe(p, rows, saved):
         "due": p.training_due,
         "minimum": MINIMUM,
         "refresh": REFRESH,
+        "window": WINDOW,
         "streams": streams,
     }

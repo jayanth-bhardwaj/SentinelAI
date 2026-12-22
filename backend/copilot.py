@@ -330,13 +330,18 @@ def investigate(query, rows, incidents, analysis, metric_name):
             row = by_id[f["reading"]]
             anchor = row
             headline = f"{label(feature)} reached {show(feature, f['value'])} against a median of {show(feature, f['median'])}"
-            facts.append(
-                f"The comparison used {f['training']} earlier readings from the same source. "
-                + (
+            if f["reason"] == "forest":
+                explanation = (
                     "Isolation Forest and the robust baseline both flagged the change."
-                    if f["reason"] == "forest"
-                    else "The value was at least six robust scale units from its baseline."
+                    if f["baseline_flagged"]
+                    else "Only Isolation Forest flagged the change. The baseline threshold was not reached."
                 )
+            else:
+                explanation = (
+                    "The value was at least six robust scale units from its baseline."
+                )
+            facts.append(
+                f"The comparison used {f['training']} earlier readings from the same source. {explanation}"
             )
             describe(row)
             related = [
@@ -379,7 +384,10 @@ def investigate(query, rows, incidents, analysis, metric_name):
             facts.append(
                 f"The peak was {show(feature, peak.metrics[feature])} across {len(series)} dated measurements from that source."
             )
-            if len(series) <= MIN_HISTORY:
+            if len(series) <= MIN_HISTORY and not any(
+                s["metric"] == feature and s["origin"] == origin and s["tested"]
+                for s in analysis["series"]
+            ):
                 facts.append("The detector is still learning the baseline.")
         else:
             count = sum(s["tested"] for s in analysis["series"])

@@ -32,9 +32,7 @@ def evaluate():
         }
 
     hybrid = {p["reading"] for p in scores if p["reason"]}
-    robust = {
-        p["reading"] for p in scores if abs(p["value"] - p["median"]) >= 6 * p["scale"]
-    }
+    robust = {p["reading"] for p in scores if p["baseline_flagged"]}
     return {
         "model": MODEL,
         "scored": len(scores),
