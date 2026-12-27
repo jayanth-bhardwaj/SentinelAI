@@ -1,6 +1,7 @@
 import { LogAnalysis } from "./LogAnalysis";
 import { Analytics, Copilot, type Prompt } from "./Intelligence";
 import { Connection, ConnectorFields, valid, providerName } from "./Connectors";
+import { Sharing, ChangePassword, Administration } from "./Access";
 import { Security } from "./Security";
 import {
   AlertInbox,
@@ -56,6 +57,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  ApiError,
   loadWorkspace,
   sessionRejected,
   stamp,
@@ -949,6 +951,21 @@ function Connect({
             )}
           </>
         )}
+        {(p.connector || mode === "host" || p.kind === "api") && (
+          <details className="outbox">
+            <summary>Recover an interrupted delivery after a restart</summary>
+            <p>
+              Save{" "}
+              <a className="link" href="/sentinel_outbox.py" download>
+                sentinel_outbox.py
+              </a>{" "}
+              beside your collector. Add <code>--outbox pending.db</code> to the
+              push command. Use a private directory and a separate file per
+              source. It stores one pending report and retries it before
+              sampling again. Restart with the original key and endpoint.
+            </p>
+          </details>
+        )}
         {secret && (
           <>
             <p className="callout">
@@ -1021,7 +1038,7 @@ export function Projects({
     (i) => !i.ended && (!current || i.project_id === current.id),
   );
   const user = space.profile;
-  const canWrite = user.role !== "Viewer";
+  const canWrite = user.role !== "Viewer" && !current?.shared;
   const p = history?.project.id === current?.id ? history?.project : current;
   const rows =
     history?.project.id === current?.id ? history?.readings || [] : [];
@@ -1106,7 +1123,14 @@ export function Projects({
     } catch (e) {
       if (id === serial.current) {
         if (sessionRejected(e)) leave(true);
-        else {
+        else if (current && e instanceof ApiError && e.status === 404) {
+          setSpace((s) => ({
+            ...s,
+            projects: s.projects.filter((pr) => pr.id !== current.id),
+          }));
+          go();
+          tell("Project no longer available.");
+        } else {
           offline(true);
           delay.current = Math.min(60000, delay.current * 2);
           retryAt.current = Date.now() + delay.current;
@@ -1356,7 +1380,10 @@ export function Projects({
                 onClick={() => go(pr)}
               >
                 <Icon size={17} />
-                <span>{pr.name}</span>
+                <span>
+                  {pr.name}
+                  {pr.shared ? " · Shared" : ""}
+                </span>
               </button>
             );
           })}
@@ -1462,11 +1489,17 @@ export function Projects({
               ))}
             </article>
           ) : view === "Security" ? (
-            <Security
-              projects={space.projects}
-              open={(pr) => go(pr, "Connect")}
-              refreshAt={space.at}
-            />
+            <>
+              <Security
+                projects={space.projects.filter((pr) => !pr.shared)}
+                open={(pr) => go(pr, "Connect")}
+                refreshAt={space.at}
+              />
+              <ChangePassword done={() => leave()} />
+              {user.role === "Administrator" && (
+                <Administration username={user.username} />
+              )}
+            </>
           ) : view === "Inbox" ? (
             <AlertInbox items={feed} open={openAlert} notifications={notices} />
           ) : !p ? (
@@ -1486,6 +1519,42 @@ export function Projects({
                 </div>
                 {canWrite && space.projects.length > 0 && fileButton}
               </div>
+              {!!space.invitations?.length && (
+                <article className="card pad access-panel">
+                  <h2>Project invitations</h2>
+                  {space.invitations.map((invite) => (
+                    <div key={invite.id} className="access-row">
+                      <span>
+                        {invite.name} · Read only
+                        <small>
+                          From {invite.owner} · Expires {stamp(invite.expires)}
+                        </small>
+                      </span>
+                      <div className="flex">
+                        {(["decline", "accept"] as const).map((action) => (
+                          <button
+                            key={action}
+                            disabled={busy}
+                            className={
+                              action === "accept" ? "primary" : "outline"
+                            }
+                            onClick={() =>
+                              run(async () => {
+                                await api("invitations/" + invite.id, {
+                                  action,
+                                });
+                                await refresh();
+                              })
+                            }
+                          >
+                            {action === "accept" ? "Accept" : "Decline"}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </article>
+              )}
               {!!active.length && (
                 <button
                   className="incident-banner"
@@ -1511,6 +1580,7 @@ export function Projects({
                         <span>
                           {pr.name}
                           <small>
+                            {pr.shared ? "Shared · Read only · " : ""}
                             {pr.connector
                               ? providerName(pr.connector.provider) +
                                 " · " +
@@ -1586,6 +1656,7 @@ export function Projects({
               <div className="between heading">
                 <div>
                   <h1>{p.name}</h1>
+                  {p.shared && <small>Shared project · Read only</small>}
                   <p>
                     {p.connector
                       ? providerName(p.connector.provider) +
@@ -1613,18 +1684,20 @@ export function Projects({
                     : fileButton)}
               </div>
               <div className="project-tabs">
-                {views.map((x) => (
-                  <button
-                    className={view === x ? "on" : ""}
-                    key={x}
-                    onClick={() => {
-                      clear();
-                      change(x);
-                    }}
-                  >
-                    {x}
-                  </button>
-                ))}
+                {views
+                  .filter((x) => !p.shared || x !== "Connect")
+                  .map((x) => (
+                    <button
+                      className={view === x ? "on" : ""}
+                      key={x}
+                      onClick={() => {
+                        clear();
+                        change(x);
+                      }}
+                    >
+                      {x}
+                    </button>
+                  ))}
               </div>
               {view === "Overview" && !!active.length && (
                 <button
@@ -1703,12 +1776,14 @@ export function Projects({
                           ? "Collect a snapshot in Connect or set up continuous reporting from an authorized machine."
                           : guides[p.kind].need}
                       </p>
-                      <button
-                        className="link"
-                        onClick={() => change("Connect")}
-                      >
-                        See connection steps <ArrowRight size={15} />
-                      </button>
+                      {!p.shared && (
+                        <button
+                          className="link"
+                          onClick={() => change("Connect")}
+                        >
+                          See connection steps <ArrowRight size={15} />
+                        </button>
+                      )}
                     </article>
                   ) : (
                     <>
@@ -1731,7 +1806,7 @@ export function Projects({
                             r.category ||
                             (r.origin === "file" && (r.status || r.level)),
                         )) && <LogAnalysis rows={rows} inspect={inspectRow} />}
-                      {!p.website && !p.connector && (
+                      {!p.shared && !p.website && !p.connector && (
                         <article className="card pad">
                           <div className="between">
                             <h2>What you can monitor next</h2>
@@ -1826,7 +1901,7 @@ export function Projects({
                   />
                 </>
               )}
-              {view === "Connect" && (
+              {view === "Connect" && !p.shared && (
                 <Connect
                   last={rows.find(
                     (r) =>
@@ -1876,7 +1951,35 @@ export function Projects({
                   }
                 />
               )}
-              {view === "Settings" && (
+              {view === "Settings" && p.shared && (
+                <article className="card pad">
+                  <h2>Shared access</h2>
+                  <p>
+                    Leaving removes this project from your workspace. The owner
+                    would need to invite you again.
+                  </p>
+                  <button
+                    className="outline"
+                    disabled={busy}
+                    onClick={() =>
+                      run(async () => {
+                        await api("invitations/" + p.id, { action: "leave" });
+                        setSpace((s) => ({
+                          ...s,
+                          projects: s.projects.filter((pr) => pr.id !== p.id),
+                        }));
+                        go();
+                      })
+                    }
+                  >
+                    Leave project
+                  </button>
+                </article>
+              )}
+              {view === "Settings" && canWrite && (
+                <Sharing key={p.id} id={p.id} />
+              )}
+              {view === "Settings" && !p.shared && (
                 <article className="card pad">
                   <h2>Project settings</h2>
                   <p>

@@ -1,0 +1,42 @@
+.professional .access-panel {
+  margin: 16px 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.professional .access-panel form,
+.professional .access-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  padding: 14px 0;
+}
+.professional .access-panel form p {
+  flex-basis: 100%;
+  margin: 0;
+}
+.professional .access-row {
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid var(--line, #273545);
+}
+.professional .access-panel label {
+  flex: 1 1 175px;
+  min-width: 0;
+  display: grid;
+  gap: 7px;
+}
+.professional .access-panel small {
+  display: block;
+  margin-top: 4px;
+}
+.professional .access-panel button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.professional .access-panel select,
+.professional .access-panel input {
+  width: 100%;
+  min-width: 0;
+}

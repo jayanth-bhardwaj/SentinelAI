@@ -8,13 +8,13 @@ By default the API starts three website check loops and one model training loop.
 
 ## Installation
 
-1. Prepare a dedicated unprivileged `sentinelai` account and group. Install the [Python environment and frontend build](../README.md#run-on-a-development-machine) under `/opt/sentinelai` with read and execute access for this user. Keep code and the virtual environment operator-owned. Deploy only the required components. Run migrations before starting any new application version. Take and verify a backup first.
+1. Prepare a dedicated unprivileged `sentinelai` account and group. Install the [Python environment and frontend build](../README.md#run-on-a-development-machine) under `/opt/sentinelai` with read and execute access for this user. Keep code and the virtual environment operator-owned. Deploy only the required components. Run migrations before starting any new application version. [Take and verify a backup](recovery.md) first.
 2. Configure a root-owned mode 0600 file at `/etc/sentinelai.env`. Set `DATABASE_URL` for the application database using the SQLAlchemy mysql+pymysql driver, `COOKIE_SECURE=true`, `SENTINEL_DEMO=false` and `SENTINEL_WORKERS=external`. Use encrypted connections to remote databases. Run `python -m alembic upgrade head` with separate migration credentials pointing to the same database, then check `python -m alembic current`. Keep monitoring source credentials on their respective collectors.
 3. Configure the HTTPS reverse proxy to forward only the intended host to 127.0.0.1 port 8100. Protect registration, enforce request limits and keep tokens and request bodies out of logs. Limit network access to the application database and control outbound access for website probes. Use a dedicated ingest path for authorized project keys.
 4. Review the two [example units](../deploy/systemd). From the repository root, install them on the deployment host.
 
 ```sh
-sudo install -m 0644 deploy/systemd/sentinel-*.service /etc/systemd/system/
+sudo install -m 0644 deploy/systemd/sentinel-{api,worker}.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now sentinel-api.service sentinel-worker.service
 sudo systemctl status sentinel-api.service sentinel-worker.service

@@ -36,6 +36,7 @@ export type Connector = {
   target: string;
 };
 export type Project = {
+  shared?: boolean;
   connector: Connector | null;
   id: number;
   name: string;

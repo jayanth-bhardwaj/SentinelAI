@@ -14,7 +14,15 @@ from sqlalchemy.exc import IntegrityError
 
 from . import alerts, websites
 from .alerts import audit as record
-from .database import Incident, ModelVersion, Observation, Project
+from .database import (
+    Incident,
+    ModelVersion,
+    Observation,
+    Project,
+    ProjectAccess,
+    User,
+    visible_to,
+)
 
 
 class Payload(BaseModel):
@@ -209,9 +217,18 @@ def owned(db, user, pid, write=False):
     return project
 
 
-def describe(p):
+def readable(db, user, pid):
+    require_member(user)
+    p = db.scalar(select(Project).where(Project.id == pid, visible_to(user.id)))
+    if not p:
+        raise HTTPException(404, "Project not found.")
+    return p
+
+
+def describe(p, viewer=None):
     return {
         "id": p.id,
+        **({"shared": True} if viewer is not None and viewer != p.owner_id else {}),
         "name": p.name,
         "kind": p.kind,
         "description": p.description,
@@ -228,15 +245,15 @@ def describe(p):
 def list_projects(db, user):
     require_member(user)
     return [
-        describe(p)
+        describe(p, user.id)
         for p in db.scalars(
-            select(Project).filter_by(owner_id=user.id).order_by(Project.id.desc())
+            select(Project).where(visible_to(user.id)).order_by(Project.id.desc())
         )
     ]
 
 
 def history(db, user, pid, after=0):
-    project = owned(db, user, pid)
+    project = readable(db, user, pid)
     entries = db.scalars(
         select(Observation)
         .where(Observation.project_id == pid, Observation.id > after)
@@ -244,7 +261,7 @@ def history(db, user, pid, after=0):
         .limit(1000)
     )
     return {
-        "project": describe(project),
+        "project": describe(project, user.id),
         "rules": alerts.rules(project),
         "incidents": alerts.feed(db, user, pid),
         "notifications": alerts.feed(db, user),
@@ -432,6 +449,7 @@ def remove(db, user, pid):
     db.execute(delete(ModelVersion).where(ModelVersion.project_id == pid))
     db.execute(delete(Observation).where(Observation.project_id == pid))
     db.execute(delete(Incident).where(Incident.project_id == pid))
+    db.execute(delete(ProjectAccess).where(ProjectAccess.project_id == pid))
     db.delete(p)
     db.commit()
 
@@ -450,7 +468,10 @@ def ingest(db, authorization, event):
     if scheme.lower() != "bearer" or not token.startswith("sai_"):
         raise HTTPException(401, "A project ingest key is required.")
     p = db.scalar(
-        select(Project).filter_by(key_digest=fingerprint(token)).with_for_update()
+        select(Project)
+        .filter_by(key_digest=fingerprint(token))
+        .where(Project.owner_id.in_(select(User.id).where(User.suspended.is_(False))))
+        .with_for_update()
     )
     if not p:
         raise HTTPException(401, "Invalid project ingest key.")

@@ -1656,3 +1656,143 @@ def test_training_recovers_failed_and_abandoned_jobs(engine, monkeypatch):
     with Session(engine) as db:
         assert db.scalar(select(ModelVersion)) is not None
         assert db.get(Project, project["id"]).training_claim is None
+
+
+def test_sharing_requires_acceptance_and_owner_only_changes(engine):
+    owner, viewer, outsider = member(), member(), member()
+    path, send = alert_project(owner)
+    send("one", status=500)
+    send("two", status=500)
+    username = viewer.get("/api/me").json()["username"]
+    invite = {"username": username, "action": "invite"}
+    reply = path.replace("/projects/", "/invitations/")
+    assert owner.post(path + "/access", json=invite).is_success
+    assert owner.post(path + "/access", json=invite).status_code == 409
+    assert viewer.get(path).status_code == 404
+    assert not viewer.get("/api/overview").json()["projects"]
+    assert outsider.post(reply, json={"action": "accept"}).status_code == 404
+    assert viewer.post(reply, json={"action": "accept"}).is_success
+    data = viewer.get(path).json()
+    assert data["project"]["shared"] and len(data["readings"]) == 2
+    assert len(data["incidents"]) == 1 and not data["notifications"]
+    assert viewer.get(path + "/analytics").is_success
+    assert viewer.get(path + "/access").status_code == 404
+    for suffix, body in [
+        ("/access", invite),
+        ("/key", {}),
+        ("/models", {"action": "train"}),
+        ("/rules", {}),
+        ("/public-runs", {}),
+        ("/incidents/1", {"action": "acknowledge"}),
+        ("/import", {"records": [{"cpu_pct": 10}]}),
+    ]:
+        assert viewer.post(path + suffix, json=body).status_code == 404
+    assert viewer.delete(path).status_code == 404
+    assert outsider.get(path).status_code == 404
+    assert owner.post(path + "/access", json={**invite, "action": "revoke"}).is_success
+    assert viewer.get(path).status_code == 404
+    assert viewer.get(path + "/analytics").status_code == 404
+    assert not viewer.get("/api/overview").json()["projects"]
+    assert owner.get(path).is_success
+
+
+def test_invitation_expiry_leave_and_deletion(engine):
+    from backend.database import ProjectAccess
+
+    owner, viewer = member(), member()
+    path, _ = alert_project(owner)
+    reply = path.replace("/projects/", "/invitations/")
+    name = viewer.get("/api/me").json()["username"]
+
+    def invite():
+        assert owner.post(
+            path + "/access", json={"username": name, "action": "invite"}
+        ).is_success
+
+    invite()
+    assert viewer.get("/api/overview").json()["invitations"]
+    with Session(engine) as db:
+        db.scalar(select(ProjectAccess)).invited = 1
+        db.commit()
+    assert not viewer.get("/api/overview").json()["invitations"]
+    assert viewer.post(reply, json={"action": "accept"}).status_code == 409
+    invite()
+    for action in ["decline", "leave"]:
+        if action == "leave":
+            assert viewer.post(reply, json={"action": "accept"}).is_success
+        assert viewer.post(reply, json={"action": action}).is_success
+        assert viewer.get(path).status_code == 404
+        invite()
+    assert owner.delete(path).is_success
+    with Session(engine) as db:
+        assert db.scalar(select(ProjectAccess)) is None
+
+
+def test_admin_controls_require_password_and_revoke_sessions(engine):
+    admin, other = client(), client()
+    password = token_urlsafe(20)
+    creds = {"username": "operator", "password": password}
+    user = {"username": "teammate", "password": token_urlsafe(20)}
+    assert admin.post("/api/register", json=creds).is_success
+    assert other.post("/api/register", json=user).is_success
+    project = other.post(
+        "/api/projects", json={"kind": "server", "name": "Private"}
+    ).json()
+    path = f"/api/projects/{project['id']}"
+    headers = {"Authorization": "Bearer " + other.post(path + "/key").json()["key"]}
+    url = "/api/admin/accounts"
+    assert other.get(url).status_code == 403
+    with Session(engine) as db:
+        db.get(User, 1).role = "Administrator"
+        db.commit()
+    assert admin.get(path).status_code == 404
+    directory = admin.get(url)
+    assert len(directory.json()["users"]) == 2 and password not in directory.text
+    assert "password_hash" not in directory.text
+    change = {"action": "suspend", "password": password}
+    assert other.post(url + "/1", json=change).status_code == 403
+    assert admin.post(url + "/1", json=change).status_code == 409
+    endpoint = url + "/2"
+    assert (
+        admin.post(endpoint, json={**change, "password": token_urlsafe(20)}).status_code
+        == 403
+    )
+    assert other.get(path).is_success
+    assert admin.post(endpoint, json=change).is_success
+    assert other.get(path).status_code == 401
+    assert other.post("/api/login", json=user).status_code == 401
+    event = {"event_id": "test", "cpu_pct": 12}
+    assert other.post("/api/ingest", headers=headers, json=event).status_code == 401
+    assert admin.post(endpoint, json={**change, "action": "reactivate"}).is_success
+    assert other.get("/api/me").status_code == 401
+    assert other.post("/api/login", json=user).is_success
+    assert other.post("/api/ingest", headers=headers, json=event).is_success
+    assert admin.post(
+        endpoint, json={**change, "action": "role", "role": "Viewer"}
+    ).is_success
+    assert other.get("/api/me").status_code == 401
+    assert other.post("/api/login", json=user).is_success
+    assert other.delete(path).status_code == 403
+    assert other.get(path).is_success
+    assert admin.post(endpoint, json={**change, "action": "revoke"}).is_success
+    assert other.get(path).status_code == 401
+    assert len(admin.get(url).json()["activity"]) == 4
+
+
+def test_password_change_and_closed_registration(engine, monkeypatch):
+    a, b = client(), client()
+    creds = {"username": "sam", "password": token_urlsafe(18)}
+    assert a.post("/api/register", json=creds).is_success
+    monkeypatch.setenv("SENTINEL_REGISTRATION", "closed")
+    assert b.post("/api/register", json=creds).status_code == 403
+    assert b.post("/api/login", json=creds).is_success
+    new = token_urlsafe(18)
+    path = "/api/security/password"
+    assert a.post(path, json={"password": new, "new_password": new}).status_code == 403
+    assert a.post(
+        path, json={"password": creds["password"], "new_password": new}
+    ).is_success
+    for c in (a, b):
+        assert c.get("/api/me").status_code == 401
+    assert b.post("/api/login", json=creds).status_code == 401
+    assert a.post("/api/login", json={**creds, "password": new}).is_success

@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import defer
 
-from .database import Audit, Incident, Project
+from .database import Audit, Incident, Project, visible_to
 from .metrics import FEATURES
 
 LIVE = {"website", "api", "aws", "github", "docker", "mysql", "pgsql", "azure", "rds"}
@@ -203,7 +203,9 @@ def update(db, p, iid, body):
 
 def feed(db, user, pid=None):
     query = (
-        select(Incident, Project.name).join(Project).where(Project.owner_id == user.id)
+        select(Incident, Project.name)
+        .join(Project)
+        .where(visible_to(user.id) if pid is not None else Project.owner_id == user.id)
     )
     if pid is not None:
         query = query.where(Project.id == pid)

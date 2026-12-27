@@ -142,3 +142,85 @@ def test_slow_provider_recovers_in_watch_mode(monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         connector.main()
     assert waits == [60]
+
+
+def test_outbox_restart_preserves_identity_and_refuses_wrong_destination(
+    monkeypatch, tmp_path
+):
+    import pytest
+
+    from frontend.public.sentinel_outbox import Outbox
+
+    key = "sai_test_secret_never_store"
+    monkeypatch.setenv("SENTINEL_INGEST", "https://example.test/api/ingest")
+    monkeypatch.setenv("SENTINEL_KEY", key)
+    path = tmp_path / "one.db"
+    box = Outbox(path, "server")
+    payload = {"event_id": "original", "cpu_pct": 33}
+
+    def interrupted(report):
+        assert report == payload
+        raise ConnectionError
+
+    with pytest.raises(ConnectionError):
+        box.send(payload, interrupted)
+    box.db.close()
+    assert key.encode() not in path.read_bytes()
+    assert path.stat().st_mode & 0o077 == 0
+    seen = []
+    with pytest.raises(SystemExit):
+        Outbox(path, "other").resume(seen.append)
+    monkeypatch.setenv("SENTINEL_KEY", "sai_other")
+    with pytest.raises(SystemExit):
+        Outbox(path, "server").resume(seen.append)
+    monkeypatch.setenv("SENTINEL_KEY", key)
+    fresh = Outbox(path, "server")
+    assert fresh.resume(seen.append)
+    assert not fresh.resume(seen.append)
+    assert seen == [payload]
+
+
+def test_both_standalone_scripts_resume_before_sampling(monkeypatch, tmp_path):
+    import sys
+
+    import pytest
+
+    from frontend.public import sentinel_collector as client
+    from frontend.public import sentinel_outbox
+
+    monkeypatch.setitem(sys.modules, "sentinel_outbox", sentinel_outbox)
+    monkeypatch.setenv("SENTINEL_INGEST", "https://example.test/api/ingest")
+    monkeypatch.setenv("SENTINEL_KEY", "sai_example")
+    monkeypatch.setenv("SENTINEL_TARGET", "https://example.test")
+    for module, args, sample, deliver in [
+        (client, ["http"], "check", "send"),
+        (connector, ["docker", "demo"], "docker", "push"),
+    ]:
+        data = []
+
+        def collect(*a, module=module):
+            return (
+                {"status": 200}
+                if module is client
+                else [{"event_id": "e1", "timestamp": 1777777777, "cpu_pct": 41}]
+            )
+
+        def save(*a, data=data, **kw):
+            data.append(a[-1])
+            if len(data) == 1:
+                raise SystemExit("interrupted")
+
+        monkeypatch.setattr(module, sample, collect)
+        monkeypatch.setattr(module, deliver, save)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["collector", *args, "--push", "--outbox", str(tmp_path / deliver)],
+        )
+        with pytest.raises(SystemExit, match="interrupted"):
+            module.main()
+        monkeypatch.setattr(
+            module, sample, lambda *a: pytest.fail("sampled before replay")
+        )
+        module.main()
+        assert len(data) == 2 and data[0] == data[1]

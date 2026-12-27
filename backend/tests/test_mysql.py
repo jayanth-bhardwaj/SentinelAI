@@ -147,3 +147,29 @@ def test_model_fit_releases_project_for_new_readings(mysql_engine, monkeypatch):
         assert learning.train(trainer, locked, manual=True) == 1
         current = trainer.get(Project, p.id)
         assert current.training_due and current.training_claim is None
+
+
+def test_project_invitation_lifecycle(mysql_engine):
+    from backend import access, projects
+    from backend.database import ProjectAccess, User
+
+    with Session(mysql_engine, expire_on_commit=False) as db:
+        owner = User(username="share-owner", role="Member")
+        guest = User(username="share-viewer", role="Viewer")
+        db.add_all([owner, guest])
+        db.commit()
+        p = projects.create(
+            db, owner, projects.NewProject(name="Shared host", kind="server")
+        )
+        pid = p["id"]
+        access.share(
+            db, owner, pid, access.Share(action="invite", username=guest.username)
+        )
+        assert access.invitations(db, guest)[0]["owner"] == owner.username
+        assert not projects.list_projects(db, guest)
+        access.reply(db, guest, pid, access.Reply(action="accept"))
+        assert projects.history(db, guest, pid)["project"]["shared"]
+        assert access.members(db, owner, pid)[0]["accepted"]
+        projects.remove(db, owner, pid)
+        assert db.get(ProjectAccess, (pid, guest.id)) is None
+        assert not projects.list_projects(db, guest)

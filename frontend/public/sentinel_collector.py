@@ -4,6 +4,7 @@ import argparse
 import csv
 import json
 import os
+import socket
 import sys
 import time
 import uuid
@@ -148,7 +149,13 @@ def main():
         default=Path.cwd().anchor,
         help="Host volume to measure. Defaults to the filesystem root or current drive.",
     )
+    parser.add_argument(
+        "--outbox",
+        help="Private SQLite file for restart recovery with --push. Requires sentinel_outbox.py.",
+    )
     args = parser.parse_args()
+    if args.outbox and not args.push:
+        parser.error("--outbox requires --push")
     if (
         args.interval < 10
         or args.count < 0
@@ -190,7 +197,28 @@ def main():
                 "net_tx_bytes_s",
             ]
             csv.writer(file).writerow(fields)
+
+    def deliver(sample):
+        send(endpoint, key, sample, continuous=args.count == 0)
+
     index = 0
+    box = None
+    if args.outbox:
+        try:
+            from sentinel_outbox import Outbox
+        except ImportError:
+            parser.error(
+                "Save sentinel_outbox.py next to this script before using --outbox."
+            )
+        source = (
+            target
+            if args.mode == "http"
+            else [socket.gethostname(), os.path.abspath(args.volume)]
+        )
+        box = Outbox(args.outbox, [args.mode, source])
+        if box.resume(deliver):
+            index = 1
+            print("Recovered pending reading", flush=True)
     while args.count == 0 or index < args.count:
         started = time.monotonic()
         sample = (
@@ -198,7 +226,10 @@ def main():
         )
         sample["timestamp"] = int(time.time())
         if args.push:
-            send(endpoint, key, sample, continuous=args.count == 0)
+            if box:
+                box.send({"event_id": uuid.uuid4().hex, **sample}, deliver)
+            else:
+                deliver(sample)
         else:
             with output.open("a", encoding="utf-8", newline="") as file:
                 csv.DictWriter(file, fieldnames=fields).writerow(sample)

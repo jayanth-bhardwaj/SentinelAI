@@ -20,6 +20,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
 
 from . import (
+    access,
     alerts,
     analytics,
     copilot,
@@ -116,7 +117,7 @@ def current(request: Request, db: DB):
         .join(Login)
         .where(Login.digest == digest(request), Login.expires > now())
     )
-    if not user or (user.demo and not DEMO_ENABLED):
+    if not user or user.suspended or (user.demo and not DEMO_ENABLED):
         raise HTTPException(
             401, {"code": "session_required", "message": "Sign in to continue."}
         )
@@ -266,6 +267,8 @@ def demo(request: Request, response: Response, db: DB):
 
 @app.post("/api/register", dependencies=[Depends(throttle)])
 def register(body: Credentials, request: Request, response: Response, db: DB):
+    if os.getenv("SENTINEL_REGISTRATION", "open") != "open":
+        raise HTTPException(403, "Registration is closed. Contact your administrator.")
     user = User(
         username=body.username.lower(),
         password_hash=hasher.hash(body.password),
@@ -291,9 +294,64 @@ def login(body: Credentials, request: Request, response: Response, db: DB):
             audit(db, user, "Failed sign-in")
             db.commit()
         raise HTTPException(401, "Invalid username or password.")
-    if not user:
+    if not user or user.suspended:
+        raise HTTPException(401, "Invalid username or password.")
+    # A password change or suspension may have completed during verification.
+    verified = user.password_hash
+    db.refresh(user, with_for_update=True)
+    if user.suspended or verified != user.password_hash:
         raise HTTPException(401, "Invalid username or password.")
     return issue(request, response, db, user, "Signed in")
+
+
+def verify_password(user, password):
+    limit_attempts(("verify", user.id))
+    try:
+        hasher.verify(user.password_hash, password)
+    except VerifyMismatchError:
+        raise HTTPException(403, "Check your current password.")
+
+
+@app.post("/api/security/password")
+def change_password(body: access.PasswordChange, user: Actor, db: DB):
+    projects.require_member(user)
+    db.refresh(user, with_for_update=True)
+    verify_password(user, body.password)
+    if body.password == body.new_password:
+        raise HTTPException(422, "Choose a different password.")
+    user.password_hash = hasher.hash(body.new_password)
+    db.execute(delete(Login).where(Login.user_id == user.id))
+    audit(db, user, "Changed password and revoked all sessions")
+    db.commit()
+    return {"ok": True}
+
+
+@app.get("/api/admin/accounts")
+def accounts(
+    user: Actor, db: DB, after: Annotated[int, Query(ge=0, le=2147483647)] = 0
+):
+    return access.accounts(db, user, after)
+
+
+@app.post("/api/admin/accounts/{uid}")
+def change_account(uid: int, body: access.AccountChange, user: Actor, db: DB):
+    return access.change(db, user, uid, body, verify_password)
+
+
+@app.get("/api/projects/{pid}/access")
+def project_access(pid: int, user: Actor, db: DB):
+    return access.members(db, user, pid)
+
+
+@app.post("/api/projects/{pid}/access")
+def share_project(pid: int, body: access.Share, user: Actor, db: DB):
+    limit_attempts(("share", user.id))
+    return access.share(db, user, pid, body)
+
+
+@app.post("/api/invitations/{pid}")
+def invitation(pid: int, body: access.Reply, user: Actor, db: DB):
+    return access.reply(db, user, pid, body)
 
 
 @app.get("/api/security")
@@ -386,6 +444,7 @@ def read_snapshot(user: User, db: Session, minutes: int):
         return {
             "at": at,
             "projects": projects.list_projects(db, user),
+            "invitations": access.invitations(db, user),
             "notifications": alerts.feed(db, user),
             "events": events,
             "series": [],
@@ -486,7 +545,7 @@ def import_report(pid: int, body: projects.Report, user: Actor, db: DB):
 
 @app.get("/api/projects/{pid}/analytics")
 def analytics_report(pid: int, user: Actor, db: DB):
-    project = projects.owned(db, user, pid)
+    project = projects.readable(db, user, pid)
     rows = analytics.recent(db, pid)
     saved = learning.versions(db, pid)
     db.expunge_all()
@@ -510,7 +569,7 @@ def review_finding(pid: int, rid: int, body: analytics.Review, user: Actor, db: 
 
 @app.post("/api/projects/{pid}/copilot")
 def ask_copilot(pid: int, body: copilot.Question, user: Actor, db: DB):
-    project = projects.owned(db, user, pid)
+    project = projects.readable(db, user, pid)
     limit_attempts(("copilot", user.id))
     incidents = alerts.feed(db, user, pid)
     rows = analytics.recent(db, pid)

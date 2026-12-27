@@ -13,6 +13,7 @@ from sqlalchemy import (
     TypeDecorator,
     UniqueConstraint,
     create_engine,
+    select,
 )
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
@@ -52,6 +53,7 @@ class User(Base):
     password_hash: Mapped[str | None] = mapped_column(String(256))
     role: Mapped[str] = mapped_column(String(16))
     demo: Mapped[bool] = mapped_column(default=False)
+    suspended: Mapped[bool] = mapped_column(default=False, server_default="0")
 
 
 class Login(Base):
@@ -189,3 +191,24 @@ class Incident(Base):
     hits: Mapped[int] = mapped_column(default=1)
     evidence: Mapped[dict] = mapped_column(JSON)
     notes: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class ProjectAccess(Base):
+    """A pending invitation grants no project access."""
+
+    __tablename__ = "project_access"
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id"), primary_key=True, index=True
+    )
+    invited: Mapped[int] = mapped_column(BigInteger)
+    accepted: Mapped[int | None] = mapped_column(BigInteger)
+
+
+def visible_to(uid):
+    shared = select(ProjectAccess.project_id).where(
+        ProjectAccess.user_id == uid, ProjectAccess.accepted.is_not(None)
+    )
+    return (Project.owner_id == uid) | Project.id.in_(shared)

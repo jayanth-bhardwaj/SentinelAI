@@ -1,0 +1,16 @@
+[Unit]
+Description=SentinelAI MySQL snapshot
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=sentinel-backup
+Group=sentinel-backup
+UMask=0077
+Environment=SENTINEL_MYSQL_CONFIG=/etc/sentinel-backup.cnf
+ExecStart=/bin/bash /opt/sentinelai/deploy/mysql-backup.sh backup /var/backups/sentinelai sentinel
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/sentinelai

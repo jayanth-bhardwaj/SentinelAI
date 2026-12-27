@@ -419,11 +419,32 @@ def main():
     parser.add_argument(
         "--watch", action="store_true", help="Repeat with --push until interrupted"
     )
+    parser.add_argument(
+        "--outbox",
+        help="Private SQLite file for restart recovery with --push. Requires sentinel_outbox.py.",
+    )
     args = parser.parse_args()
+    if args.outbox and not args.push:
+        parser.error("--outbox requires --push")
     if args.watch and not args.push:
         parser.error("--watch requires --push")
     provider = args.provider
     target = args.target.lower() if provider == "github" else args.target
+
+    def deliver(report):
+        push(report, continuous=args.watch)
+
+    box = None
+    if args.outbox:
+        try:
+            from sentinel_outbox import Outbox
+        except ImportError:
+            parser.error(
+                "Save sentinel_outbox.py next to this script before using --outbox."
+            )
+        box = Outbox(args.outbox, [provider, target])
+        if box.resume(deliver) and not args.watch:
+            return
     while True:
         try:
             if provider in {"mysql", "pgsql"}:
@@ -460,7 +481,10 @@ def main():
         if samples:
             report = {"provider": provider, "target": target, "records": samples}
             if args.push:
-                push(report, continuous=args.watch)
+                if box:
+                    box.send(report, deliver)
+                else:
+                    deliver(report)
             else:
                 path = Path(args.out or f"sentinel-{provider}.json")
                 try:

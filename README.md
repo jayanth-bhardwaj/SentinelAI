@@ -38,7 +38,9 @@ On Linux use `python3 -m venv .venv` then `source .venv/bin/activate` for the fi
 
 ## Accounts
 
-Sign-in is the default. Usernames accept 3–32 ASCII letters, digits, underscores, dots or hyphens. Passwords require 12–128 characters. Existing Viewer accounts remain read-only. An operator with database access can grant project creation rights with `python -m backend.role USERNAME Member`. New accounts are Members with access only to their own projects. No default credentials are provided.
+Sign-in is the default. Usernames accept 3–32 ASCII letters, digits, underscores, dots or hyphens. Passwords require 12–128 characters. Existing Viewer accounts remain read-only. An operator with database access can grant project creation rights with `python -m backend.role USERNAME Member`. New accounts are Members. They can accept read-only invitations to other projects. No default credentials are provided.
+
+[Accounts, teams and access controls](docs/access.md) · [MySQL backup and recovery](docs/recovery.md)
 
 ## Verification
 
@@ -58,6 +60,7 @@ For simulator regression tests only, set `SENTINEL_DEMO=true` on the development
 - Run `python frontend/tests/incidents.py` on a disposable development instance to verify the live ingest and recovery flow. The test substitutes the desktop notification API so no system popups are sent.
 
 - Run `python frontend/tests/learning.py` to check database reports, training, model history, drift, capacity projections and log privacy.
+- Run `python frontend/tests/access.py` on a disposable development instance to check sharing, revocation, password changes and sign-in.
 - Run `python frontend/tests/stability.py` against the disposable development instance to verify slow polling, stale data warnings, retry timing and reconnection.
 - Run `python frontend/tests/monitoring.py` to check host samples, incremental refresh, network history, rules, retention and log filters.
 

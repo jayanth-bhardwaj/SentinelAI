@@ -31,7 +31,7 @@ flowchart TD
 
 ## Data and access
 
-- A registered user can read only their own projects. Project writes require an eligible role. A project key grants ingestion only. Rotate or revoke keys in **Connect**.
+- Registered users can read their own projects and those explicitly [shared with them](access.md). Project writes require ownership and an eligible role. A project key grants ingestion only. Rotate or revoke keys in **Connect**.
 - Sign-in uses an eight-hour session. An opaque HttpOnly cookie is the default. Hosted previews can use a per-tab token when cookies are restricted. The API stores the session digest. Keep the frontend on the same origin and use TLS with secure cookies.
 - Uploaded monitoring files are parsed in the browser. The API stores mapped measurements and approved outcome labels. Raw log lines and original files stay off the server. A project name can be derived from the filename, so review it before saving.
 - The collector measures the computer where it runs. Each project key represents one API stream. Use one project per monitored host or service. The cloud preview requires browser authentication. Use snapshot import there.
