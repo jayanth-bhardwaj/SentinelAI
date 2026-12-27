@@ -74,6 +74,7 @@ import {
 } from "./inspect";
 import { guides, type Kind, type Project, type Connector } from "./guides";
 import "./projects.css";
+import { Operations } from "./Operations";
 
 const icons = {
   api: Globe,
@@ -88,10 +89,15 @@ type Entry = Reading & {
   id: number;
   received: number;
   origin: string;
+  event?: string;
+  advisory?: string;
+  code?: string;
+  route?: string;
   reason?: string;
   timestamp?: number;
 };
 type History = {
+  version?: number;
   project: Project;
   readings: Entry[];
   now: number;
@@ -101,6 +107,7 @@ type History = {
 };
 const views = [
   "Overview",
+  "Operations",
   "Incidents",
   "ML Analytics",
   "AI Copilot",
@@ -552,6 +559,7 @@ function Readings({ rows, p }: { rows: Entry[]; p: Project }) {
                         (r.origin.endsWith("-log") ? " · Snapshot" : "")}
                 </td>
                 <td className={isError(r) ? "bad" : ""}>
+                  {r.event || r.advisory || r.route || r.code}{" "}
                   {r.reason ? failure(r.reason) : names(r, p)}
                   {r.category && (
                     <span className="observation-field">
@@ -1106,7 +1114,7 @@ export function Projects({
         if (id !== serial.current) return;
         if (next.readings.length)
           recent.current = next.readings.concat(recent.current).slice(0, 1000);
-        read({ ...next, readings: recent.current });
+        read({ ...next, version: id, readings: recent.current });
         setSpace((s) => ({ ...s, notifications: next.notifications }));
       } else {
         const next = await loadWorkspace();
@@ -1259,7 +1267,10 @@ export function Projects({
       />
     ) : null;
   const lastPush = rows.find(
-    (r) => r.origin === "api" || r.origin === p?.connector?.provider,
+    (r) =>
+      ["api", "request", "metric", "log", "security", "advisory"].includes(
+        r.origin,
+      ) || r.origin === p?.connector?.provider,
   );
   const age = lastPush && history ? history.now - lastPush.received : undefined;
   const status = stale
@@ -1271,7 +1282,7 @@ export function Projects({
           ? "Loading"
           : !checks.length
             ? "Awaiting check"
-            : history.now - checks[0].received > 125
+            : history.now - checks[0].received > (p.interval || 60) * 2 + 5
               ? "Reporting stale"
               : isError(checks[0])
                 ? "Check failed"
@@ -1370,23 +1381,25 @@ export function Projects({
             Audit log
           </button>
           {space.projects.length > 0 && <h3>My projects</h3>}
-          {space.projects.map((pr) => {
-            const Icon = icons[pr.kind];
-            return (
-              <button
-                key={pr.id}
-                title={pr.name}
-                className={pr.id === p?.id ? "selected" : ""}
-                onClick={() => go(pr)}
-              >
-                <Icon size={17} />
-                <span>
-                  {pr.name}
-                  {pr.shared ? " · Shared" : ""}
-                </span>
-              </button>
-            );
-          })}
+          {space.projects
+            .filter((pr) => !pr.parent_id)
+            .map((pr) => {
+              const Icon = icons[pr.kind];
+              return (
+                <button
+                  key={pr.id}
+                  title={pr.name}
+                  className={pr.id === p?.id ? "selected" : ""}
+                  onClick={() => go(pr)}
+                >
+                  <Icon size={17} />
+                  <span>
+                    {pr.name}
+                    {pr.shared ? " · Shared" : ""}
+                  </span>
+                </button>
+              );
+            })}
         </nav>
         <div className="spacer" />
         <button
@@ -1568,30 +1581,32 @@ export function Projects({
               )}
               {space.projects.length > 0 && (
                 <div className="project-list">
-                  {space.projects.map((pr) => {
-                    const Icon = icons[pr.kind];
-                    return (
-                      <button
-                        key={pr.id}
-                        className="card"
-                        onClick={() => go(pr)}
-                      >
-                        <Icon />
-                        <span>
-                          {pr.name}
-                          <small>
-                            {pr.shared ? "Shared · Read only · " : ""}
-                            {pr.connector
-                              ? providerName(pr.connector.provider) +
-                                " · " +
-                                pr.connector.target
-                              : pr.website || guides[pr.kind].title}
-                          </small>
-                        </span>
-                        <ChevronRight size={16} />
-                      </button>
-                    );
-                  })}
+                  {space.projects
+                    .filter((pr) => !pr.parent_id)
+                    .map((pr) => {
+                      const Icon = icons[pr.kind];
+                      return (
+                        <button
+                          key={pr.id}
+                          className="card"
+                          onClick={() => go(pr)}
+                        >
+                          <Icon />
+                          <span>
+                            {pr.name}
+                            <small>
+                              {pr.shared ? "Shared · Read only · " : ""}
+                              {pr.connector
+                                ? providerName(pr.connector.provider) +
+                                  " · " +
+                                  pr.connector.target
+                                : pr.website || guides[pr.kind].title}
+                            </small>
+                          </span>
+                          <ChevronRight size={16} />
+                        </button>
+                      );
+                    })}
                 </div>
               )}
               {canWrite && (
@@ -1683,6 +1698,23 @@ export function Projects({
                       )
                     : fileButton)}
               </div>
+              {p.parent_id && (
+                <button
+                  className="link"
+                  onClick={() => {
+                    const root = space.projects.find(
+                      (x) => x.id === p.parent_id,
+                    );
+                    if (root) go(root, "Operations");
+                    else go();
+                  }}
+                >
+                  {" "}
+                  <ArrowLeft size={14} />{" "}
+                  {space.projects.find((x) => x.id === p.parent_id)?.name} ·{" "}
+                  {p.environment} · Service map
+                </button>
+              )}
               <div className="project-tabs">
                 {views
                   .filter((x) => !p.shared || x !== "Connect")
@@ -1699,6 +1731,23 @@ export function Projects({
                     </button>
                   ))}
               </div>
+              {view === "Operations" && history && (
+                <Operations
+                  key={p.id}
+                  now={history.version ?? history.now}
+                  canWrite={canWrite}
+                  project={p}
+                  open={(service, screen, id) => {
+                    go(service, screen);
+                    focus(id);
+                  }}
+                  refresh={() => void refresh()}
+                  onCreate={(pr) => {
+                    setSpace((s) => ({ ...s, projects: [pr, ...s.projects] }));
+                    go(pr, "Connect");
+                  }}
+                />
+              )}
               {view === "Overview" && !!active.length && (
                 <button
                   className="incident-banner"
@@ -1951,7 +2000,13 @@ export function Projects({
                   }
                 />
               )}
-              {view === "Settings" && p.shared && (
+              {view === "Settings" && p.parent_id && (
+                <p>
+                  This service inherits viewer access from its parent project.
+                  Manage sharing or leave from the parent settings.
+                </p>
+              )}
+              {view === "Settings" && p.shared && !p.parent_id && (
                 <article className="card pad">
                   <h2>Shared access</h2>
                   <p>
@@ -1966,7 +2021,9 @@ export function Projects({
                         await api("invitations/" + p.id, { action: "leave" });
                         setSpace((s) => ({
                           ...s,
-                          projects: s.projects.filter((pr) => pr.id !== p.id),
+                          projects: s.projects.filter(
+                            (pr) => pr.id !== p.id && pr.parent_id !== p.id,
+                          ),
                         }));
                         go();
                       })
@@ -1976,7 +2033,7 @@ export function Projects({
                   </button>
                 </article>
               )}
-              {view === "Settings" && canWrite && (
+              {view === "Settings" && canWrite && !p.parent_id && (
                 <Sharing key={p.id} id={p.id} />
               )}
               {view === "Settings" && !p.shared && (

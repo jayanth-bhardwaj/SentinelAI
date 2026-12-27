@@ -25,9 +25,23 @@ const labels = {
   net_tx_bytes_s: "High outgoing traffic",
   value: "Custom threshold reached",
 };
-type Signal = keyof typeof labels;
+type RuleSignal = keyof typeof labels;
+const extras = {
+  silence: "Reporting interrupted",
+  dependency: "Dependency advisory",
+  auth_failure: "Repeated sign-in failures",
+  access_denied: "Repeated access denials",
+  zone_change: "Sign-in zone changed",
+  privilege_change: "Privilege changed",
+  policy_violation: "Policy violation",
+  login_after_failures: "Sign-in after failures",
+};
+type Signal = RuleSignal | keyof typeof extras;
+const special = (i: Alert) => i.signal in extras;
+const unit = (s: Signal) => (s in units ? units[s as keyof typeof units] : "");
+
 export type Rules = { failures: boolean; consecutive: number } & Record<
-  Exclude<Signal, "failures">,
+  Exclude<RuleSignal, "failures">,
   number | null
 >;
 export type Alert = {
@@ -39,8 +53,10 @@ export type Alert = {
   opened: number;
   acknowledged: number | null;
   ended: number | null;
-  status: "Open" | "Acknowledged" | "Recovered" | "Dismissed";
+  status: "Open" | "Acknowledged" | "Recovered" | "Dismissed" | "Resolved";
   unread: boolean;
+  muted?: boolean;
+  triage?: { priority?: string; assignee?: string; escalated?: number };
   severity: "Critical" | "Warning";
   hits: number;
 };
@@ -57,9 +73,9 @@ export type Incident = Alert & {
   };
   notes: { at: number; text: string }[];
 };
-const title = (i: Alert) => labels[i.signal];
+const title = (i: Alert) => ({ ...labels, ...extras })[i.signal] || i.signal;
 const source = (i: Alert) => providerName(i.origin);
-const guidance: Record<Signal, string> = {
+const guidance: Record<RuleSignal, string> = {
   failures:
     "Compare the HTTP status or error with recent changes and service logs. Check whether the endpoint still accepts requests.",
   latency_ms:
@@ -80,7 +96,8 @@ const guidance: Record<Signal, string> = {
     "Check the metric’s units and compare the reading with the normal range for this time of day.",
 };
 const active = (i: Alert) => i.ended === null;
-const eventKey = (i: Alert) => i.id + "-" + (i.ended ?? "open");
+const eventKey = (i: Alert) =>
+  i.id + "-" + (i.ended ?? i.triage?.escalated ?? "open");
 
 export function useNotifications(items: Alert[]) {
   const [desktop, toggle] = useState(false),
@@ -108,7 +125,7 @@ export function useNotifications(items: Alert[]) {
   }
   useEffect(() => {
     const fresh = items.filter(
-      (i) => i.unread && !previous.current.has(eventKey(i)),
+      (i) => !i.muted && i.unread && !previous.current.has(eventKey(i)),
     );
     previous.current = new Set(items.map(eventKey));
     if (!fresh.length) return;
@@ -361,20 +378,26 @@ function Details({
       },
     );
   const sample = (s: Sample) =>
-    String(s.value) + units[i.signal] + " · Reading #" + s.reading;
+    String(s.value) +
+    unit(i.signal) +
+    (s.reading ? " · Reading #" + s.reading : "");
   const events = [
     ...(i.evidence.samples || [])
       .slice(0, -1)
-      .map((s) => ({ at: s.at, text: "Threshold breach · " + sample(s) })),
+      .map((s) => ({
+        at: s.at,
+        text: (special(i) ? "Evidence · " : "Threshold breach · ") + sample(s),
+      })),
     {
       at: i.opened,
-      text:
-        "Opened after " +
-        trigger +
-        " consecutive breach" +
-        (trigger === 1 ? "" : "es") +
-        " · " +
-        sample(first),
+      text: special(i)
+        ? "Opened · " + sample(latest)
+        : "Opened after " +
+          trigger +
+          " consecutive breach" +
+          (trigger === 1 ? "" : "es") +
+          " · " +
+          sample(first),
     },
     ...(i.acknowledged
       ? [{ at: i.acknowledged, text: "Acknowledged by project owner" }]
@@ -396,8 +419,13 @@ function Details({
           {
             at: i.ended,
             text: recovery
-              ? "Recovered after two healthy readings · " + sample(recovery)
-              : "Dismissed without verified recovery",
+              ? (special(i)
+                  ? "Reporting resumed · "
+                  : "Recovered after two healthy readings · ") +
+                sample(recovery)
+              : i.status === "Resolved"
+                ? "Resolved by owner · See Operations for the report"
+                : "Dismissed without verified recovery",
           },
         ]
       : []),
@@ -407,12 +435,14 @@ function Details({
       <div className="between">
         <p>
           {i.severity} · {i.hits} breach{i.hits === 1 ? "" : "es"} ·{" "}
-          {i.signal === "failures"
-            ? "HTTP or event failure"
-            : (i.signal === "value" ? project.metric_name : title(i)) +
-              " ≥ " +
-              threshold +
-              units[i.signal]}
+          {special(i)
+            ? title(i)
+            : i.signal === "failures"
+              ? "HTTP or event failure"
+              : (i.signal === "value" ? project.metric_name : title(i)) +
+                " ≥ " +
+                threshold +
+                unit(i.signal)}
         </p>
         <div className="incident-tools">
           {canWrite && i.unread && (
@@ -435,7 +465,13 @@ function Details({
           )}
         </div>
       </div>
-      {active(i) && <p className="investigation-tip">{guidance[i.signal]}</p>}
+      {active(i) && (
+        <p className="investigation-tip">
+          {special(i)
+            ? "Review the case in Operations → Response for triage and resolution."
+            : guidance[i.signal as RuleSignal]}
+        </p>
+      )}
       <ol>
         {events.map((e, n) => (
           <li key={n}>
@@ -571,7 +607,8 @@ export function Incidents({
                 {title(i)}
               </strong>
               <p>
-                #{i.id} · {source(i)} · {i.severity}
+                #{i.id} · {source(i)} · {i.severity} {i.triage?.priority}{" "}
+                {i.triage?.assignee}
               </p>
             </div>
             <small>{stamp(i.ended ?? i.opened)}</small>
@@ -579,11 +616,13 @@ export function Incidents({
           </button>
           {selected === i.id && (
             <>
-              <div className="copilot-link">
-                <button className="link" onClick={() => investigate(i.id)}>
-                  Investigate with Copilot <ChevronRight size={14} />
-                </button>
-              </div>
+              {!special(i) && (
+                <div className="copilot-link">
+                  <button className="link" onClick={() => investigate(i.id)}>
+                    Investigate with Copilot <ChevronRight size={14} />
+                  </button>
+                </div>
+              )}
               <Details
                 item={i}
                 canWrite={canWrite}

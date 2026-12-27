@@ -3,6 +3,8 @@ Intelligent Cloud Operations & Security Platform
 
 ## Monitor your own work
 
+Open a project and select **Operations → Services** to add services, map dependencies and monitor them together. The original project keeps its key and history. The [Operations guide](docs/operations.md) covers structured events, traces, incident response, external notifications and application security. For an existing installation, follow the upgrade steps in the guide before starting this version.
+
 Create an account and type a task to see suggestions as you go. Enter an authorized public HTTPS address to verify it, record the first check and open a dashboard that updates automatically. SentinelAI suggests suitable measurements, inspects supported files locally and explains how to supply missing data. Save approved readings to a private project, review measurements and errors, or connect a reporting service using a project-specific ingest key.
 
 Open a project's **Incidents** tab to adjust alert thresholds. The **Alert inbox** brings live failures, slow responses and resource alerts together. Review the readings, acknowledge the issue and follow recovery across checks.

@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+from typing import ClassVar
 
 from dotenv import load_dotenv
 from sqlalchemy import (
@@ -115,6 +116,12 @@ class Project(Base):
     auto_train: Mapped[bool] = mapped_column(default=True, server_default="1")
     training_due: Mapped[int | None] = mapped_column(BigInteger, index=True)
 
+    parent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id", name="fk_service_root"), index=True
+    )
+    ops: Mapped[dict | None] = mapped_column(JSON)
+    heartbeat_due: Mapped[int | None] = mapped_column(BigInteger, index=True)
+
     training_claim: Mapped[str | None] = mapped_column(String(32))
 
     def queue_learning(self, *, invalidate=False):
@@ -170,6 +177,7 @@ class Observation(Base):
     observed: Mapped[int | None] = mapped_column(BigInteger)
     origin: Mapped[str] = mapped_column(String(10))
     metrics: Mapped[dict] = mapped_column(JSON)
+    trace_id: Mapped[str | None] = mapped_column(String(64), index=True)
     reviews: Mapped[dict | None] = mapped_column(JSON)
 
 
@@ -190,6 +198,8 @@ class Incident(Base):
     unread: Mapped[bool] = mapped_column(default=True)
     hits: Mapped[int] = mapped_column(default=1)
     evidence: Mapped[dict] = mapped_column(JSON)
+    triage: Mapped[dict | None] = mapped_column(JSON)
+    escalate_at: Mapped[int | None] = mapped_column(BigInteger, index=True)
     notes: Mapped[list] = mapped_column(JSON, default=list)
 
 
@@ -207,8 +217,29 @@ class ProjectAccess(Base):
     accepted: Mapped[int | None] = mapped_column(BigInteger)
 
 
+class Delivery(Base):
+    __tablename__ = "notification_queue"
+    # Receivers use this ID to suppress retries, even after queue cleanup.
+    __table_args__: ClassVar[dict] = {"sqlite_autoincrement": True}
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    incident_id: Mapped[int]
+    channel: Mapped[str] = mapped_column(String(12))
+    event: Mapped[str] = mapped_column(String(16))
+    created: Mapped[int] = mapped_column(BigInteger)
+    due: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    attempts: Mapped[int] = mapped_column(default=0)
+    status: Mapped[str] = mapped_column(String(12), default="queued")
+
+
 def visible_to(uid):
     shared = select(ProjectAccess.project_id).where(
         ProjectAccess.user_id == uid, ProjectAccess.accepted.is_not(None)
     )
-    return (Project.owner_id == uid) | Project.id.in_(shared)
+    return (
+        (Project.owner_id == uid)
+        | Project.id.in_(shared)
+        | Project.parent_id.in_(shared)
+    )

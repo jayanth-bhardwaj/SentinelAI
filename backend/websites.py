@@ -198,19 +198,23 @@ def store_check(db, p, metrics, at):
     p.queue_learning()
 
 
+def period(p):
+    return (p.ops or {}).get("interval", PERIOD)
+
+
 def record_due(db_engine):
     """Claim a scheduled slot before doing network I/O, then recheck the claim."""
     now = int(time.time())
     with Session(db_engine) as db:
         target = db.execute(
-            select(Project.id, Project.website, Project.next_check)
+            select(Project.id, Project.website, Project.next_check, Project.ops)
             .where(Project.next_check <= now, Project.website.is_not(None))
             .order_by(Project.next_check, Project.id)
             .limit(1)
         ).first()
         if not target:
             return False
-        claim = now + PERIOD
+        claim = now + period(target)
         result = db.execute(
             update(Project)
             .where(
@@ -253,12 +257,14 @@ async def worker():
 
 
 async def run_workers():
+    from . import delivery
     from .learning import trainer
     from .maintenance import cleanup
 
     tasks = [asyncio.create_task(worker()) for _ in range(3)]
     tasks.append(asyncio.create_task(trainer(engine)))
     tasks.append(asyncio.create_task(cleanup(engine)))
+    tasks.append(asyncio.create_task(delivery.run(engine)))
     try:
         await asyncio.gather(*tasks)
     finally:

@@ -91,8 +91,8 @@ export function WebsitePanel({
       >
         <h2>Automatic website monitoring</h2>
         <p>
-          Check an HTTPS page from the SentinelAI server every minute while it’s
-          running. The first result will appear in Overview.
+          Check an HTTPS page from the SentinelAI server on its configured
+          schedule while it’s running. The first result will appear in Overview.
         </p>
         <WebsiteFields value={value} onChange={edit} />
         <button className="primary" disabled={busy || !value.authorized}>
@@ -126,7 +126,11 @@ export function WebsitePanel({
             {!paused && (
               <button
                 className="outline"
-                disabled={busy || pending || project.next_check! > now + 45}
+                disabled={
+                  busy ||
+                  pending ||
+                  project.next_check! > now + (project.interval || 60) - 15
+                }
                 onClick={() => onAction("check")}
               >
                 <RefreshCw size={14} />
@@ -182,7 +186,9 @@ export function WebsitePanel({
           ? "Paused"
           : pending
             ? "Check queued"
-            : "Every minute · Next check " + stamp(project.next_check!)}
+            : (project.interval && project.interval !== 60
+                ? "Every " + project.interval / 60 + " min · Next check "
+                : "Every minute · Next check ") + stamp(project.next_check!)}
       </p>
       {result === "Redirect" && (
         <p>

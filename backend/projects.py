@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from . import alerts, websites
 from .alerts import audit as record
 from .database import (
+    Delivery,
     Incident,
     ModelVersion,
     Observation,
@@ -228,6 +229,9 @@ def readable(db, user, pid):
 def describe(p, viewer=None):
     return {
         "id": p.id,
+        "parent_id": p.parent_id,
+        "interval": websites.period(p),
+        "environment": (p.ops or {}).get("environment", "production"),
         **({"shared": True} if viewer is not None and viewer != p.owner_id else {}),
         "name": p.name,
         "kind": p.kind,
@@ -304,8 +308,9 @@ def save_readings(db, p, rows, origin):
             received=at,
             observed=observed,
             origin=origin,
+            trace_id=getattr(row, "trace_id", None),
             metrics=row.model_dump(
-                exclude_none=True, exclude={"timestamp", "event_id"}
+                exclude_none=True, exclude={"timestamp", "event_id", "kind"}
             ),
         )
     keys = list(pending)
@@ -323,11 +328,17 @@ def save_readings(db, p, rows, origin):
         if origin == "file" or origin.endswith("-log"):
             record(db, p, f"Imported {len(pending)} readings")
         db.flush()
-        if origin in alerts.LIVE:
-            for reading in pending.values():
+        from . import delivery, security_events
+
+        for reading in pending.values():
+            if origin in alerts.LIVE:
                 alerts.evaluate(db, p, reading)
+                delivery.received(db, p, reading)
+            elif origin in {"security", "advisory"}:
+                security_events.evaluate(db, p, reading)
         trim(db, p)
-        p.queue_learning()
+        if origin not in {"security", "advisory", "log"}:
+            p.queue_learning()
     return {"accepted": len(pending), "duplicates": len(rows) - len(pending)}
 
 
@@ -371,7 +382,7 @@ def trim(db, project):
 def connect(db, p, verified):
     p.website, metrics = verified
     at = int(time.time())
-    p.next_check = at + websites.PERIOD
+    p.next_check = at + websites.period(p)
     websites.store_check(db, p, metrics, at)
     record(db, p, "Enabled website monitoring")
 
@@ -396,10 +407,10 @@ def monitor(db, user, pid, body):
         if body.action == "pause":
             p.next_check = None
         elif body.action == "resume" and p.next_check is None:
-            p.next_check = int(time.time()) + websites.PERIOD
+            p.next_check = int(time.time()) + websites.period(p)
         elif body.action == "check" and p.next_check is not None:
             now = int(time.time())
-            if p.next_check > now + websites.PERIOD - 15:
+            if p.next_check > now + websites.period(p) - 15:
                 raise HTTPException(429, "Wait 15 seconds between checks.")
             p.next_check = now
         else:
@@ -409,20 +420,35 @@ def monitor(db, user, pid, body):
     return describe(p)
 
 
-def create(db, user, body):
+def create(db, user, body, *, parent_id=None, environment="production"):
     require_member(user, True)
-    if (
-        db.scalar(select(func.count()).select_from(Project).filter_by(owner_id=user.id))
-        >= 50
-    ):
-        raise HTTPException(409, "This workspace already has 50 projects.")
     if body.website and (body.kind != "api" or body.records):
         raise HTTPException(422, "Use a Website or API project without a file.")
     if body.connector and (body.website or body.records):
         raise HTTPException(422, "Use one project source at setup.")
+    if body.website:
+        if parent_id is not None:
+            owned(db, user, parent_id)
+        db.commit()  # Release the connection before outbound HTTPS.
     verified = body.website.verify() if body.website else None
+    # One quota for roots and children, serialized under the owner lock.
+    db.refresh(user, with_for_update=True)
+    if user.suspended:
+        raise HTTPException(403, "This account is suspended.")
+    require_member(user, True)
+    if parent_id is not None:
+        root = owned(db, user, parent_id, True)
+        if root.parent_id:
+            raise HTTPException(422, "Add services to the root project.")
+    if (
+        db.scalar(select(func.count()).select_from(Project).filter_by(owner_id=user.id))
+        >= 50
+    ):
+        raise HTTPException(409, "This workspace already has 50 projects and services.")
     p = Project(
         owner_id=user.id,
+        parent_id=parent_id,
+        ops={"environment": environment},
         created_at=int(time.time()),
         **body.model_dump(exclude={"records", "website", "connector"}),
     )
@@ -431,7 +457,11 @@ def create(db, user, body):
         db.flush()
     except IntegrityError:
         raise HTTPException(409, "Choose a different project name.") from None
-    record(db, p, "Created")
+    record(
+        db,
+        p,
+        "Created" if not parent_id else f"Created service in project #{parent_id}",
+    )
     if body.connector:
         bind(db, p, body.connector)
     if verified:
@@ -443,8 +473,33 @@ def create(db, user, body):
 
 
 def remove(db, user, pid):
+    current = owned(db, user, pid)
+    if current.parent_id:
+        owned(db, user, current.parent_id, True)
     p = owned(db, user, pid, True)
+    if p.parent_id:
+        # Remove incoming dependency edges before an ID can be reused.
+        peers = db.scalars(
+            select(Project)
+            .where(
+                Project.owner_id == user.id,
+                (Project.id == p.parent_id) | (Project.parent_id == p.parent_id),
+            )
+            .order_by(Project.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        for peer in peers:
+            deps = (peer.ops or {}).get("dependencies", [])
+            if pid in deps:
+                peer.ops = {**peer.ops, "dependencies": [v for v in deps if v != pid]}
+    if db.scalar(select(Project.id).where(Project.parent_id == pid).limit(1)):
+        raise HTTPException(
+            409,
+            "Remove the linked services first. Deleting the root would orphan their data.",
+        )
     record(db, p, "Deleted")
+    db.execute(delete(Delivery).where(Delivery.project_id == pid))
     # Keep deletion atomic even on SQLite installations without FK enforcement.
     db.execute(delete(ModelVersion).where(ModelVersion.project_id == pid))
     db.execute(delete(Observation).where(Observation.project_id == pid))
@@ -475,6 +530,12 @@ def ingest(db, authorization, event):
     )
     if not p:
         raise HTTPException(401, "Invalid project ingest key.")
+    from . import telemetry
+
+    if isinstance(event, telemetry.Packet):
+        result = telemetry.store(db, p, event)
+        db.commit()
+        return result
     result = (
         report(db, p, event, True)
         if isinstance(event, Report)

@@ -11,7 +11,20 @@ from sqlalchemy.orm import defer
 from .database import Audit, Incident, Project, visible_to
 from .metrics import FEATURES
 
-LIVE = {"website", "api", "aws", "github", "docker", "mysql", "pgsql", "azure", "rds"}
+LIVE = {
+    "request",
+    "log",
+    "metric",
+    "website",
+    "api",
+    "aws",
+    "github",
+    "docker",
+    "mysql",
+    "pgsql",
+    "azure",
+    "rds",
+}
 FRESH_SECONDS = 300
 RECOVERY_COUNT = 2
 
@@ -152,6 +165,9 @@ def evaluate(db, p, row):
             )
             db.add(incident)
             db.flush()
+            from .delivery import notify
+
+            notify(db, p, incident, "opened")
             audit(db, p, f"Opened incident #{incident.id} · {signal}")
         elif breach:
             incident.hits += 1
@@ -165,6 +181,9 @@ def evaluate(db, p, row):
                 "healthy": tracker.get("healthy"),
                 "recovery": sample,
             }
+            from .delivery import notify
+
+            notify(db, p, incident, "recovered")
             audit(db, p, f"Verified recovery for incident #{incident.id}")
     p.alert_state = state
 
@@ -180,6 +199,7 @@ def update(db, p, iid, body):
         if i.acknowledged is not None:
             raise HTTPException(409, "This incident is already acknowledged.")
         i.acknowledged = at
+        i.escalate_at = None
         audit(db, p, f"Acknowledged incident #{iid}")
     if body.action in {"note", "dismiss"}:
         if not body.note:
@@ -191,9 +211,13 @@ def update(db, p, iid, body):
     if body.action == "dismiss":
         i.ended = at
         i.outcome = "Dismissed"
+        from .delivery import notify
+
+        notify(db, p, i, "dismissed")
         key = f"{i.origin}:{i.signal}"
         state = dict(p.alert_state or {})
-        state[key] = {"at": state.get(key, {}).get("at", 0)}
+        if i.signal in rules(p):
+            state[key] = {"at": state.get(key, {}).get("at", 0)}
         p.alert_state = state
         audit(db, p, f"Dismissed incident #{iid} without verified recovery")
     i.unread = False
@@ -203,7 +227,7 @@ def update(db, p, iid, body):
 
 def feed(db, user, pid=None):
     query = (
-        select(Incident, Project.name)
+        select(Incident, Project.name, Project.ops)
         .join(Project)
         .where(visible_to(user.id) if pid is not None else Project.owner_id == user.id)
     )
@@ -231,8 +255,18 @@ def feed(db, user, pid=None):
             "unread": i.unread,
             "severity": i.severity,
             "hits": i.hits,
+            "triage": (i.triage or {})
+            if pid
+            else {
+                k: v
+                for k, v in (i.triage or {}).items()
+                if k in {"priority", "escalated"}
+            },
+            "muted": (cfg or {}).get("mute_from", 0)
+            <= time.time()
+            < (cfg or {}).get("mute_until", 0),
             **({"evidence": i.evidence, "notes": i.notes} if pid else {}),
         }
         for q in (active, recent)
-        for i, name in db.execute(q)
+        for i, name, cfg in db.execute(q)
     ]

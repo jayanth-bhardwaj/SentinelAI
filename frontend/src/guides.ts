@@ -8,8 +8,8 @@ export const guides = {
   server: {
     title: "Server or container",
     show: "CPU, memory, disk, network and database performance",
-    need: "Choose a database, cloud or container connector, or use the host collector. Each project tracks one resource.",
-    next: "Use a separate project per machine. The host collector samples CPU, memory, disk space and incoming and outgoing network traffic.",
+    need: "Choose a database, cloud or container connector, or use the host collector. Add additional resources in Operations.",
+    next: "Use a separate service per machine. The host collector samples CPU, memory, disk space and incoming and outgoing network traffic.",
   },
   delivery: {
     title: "Builds and deployments",
@@ -36,6 +36,9 @@ export type Connector = {
   target: string;
 };
 export type Project = {
+  parent_id?: number | null;
+  interval?: number;
+  environment?: string;
   shared?: boolean;
   connector: Connector | null;
   id: number;

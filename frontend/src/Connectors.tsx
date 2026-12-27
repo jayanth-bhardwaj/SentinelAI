@@ -76,6 +76,16 @@ const providers = {
   },
 };
 export const providerName = (origin: string) =>
+  (
+    ({
+      request: "HTTP requests",
+      metric: "Metric stream",
+      log: "Structured logs",
+      security: "App security",
+      advisory: "Dependency advisories",
+      monitor: "Reporting monitor",
+    }) as Record<string, string>
+  )[origin] ||
   providers[origin.replace(/-log$/, "") as Connector["provider"]]?.name ||
   (origin === "api"
     ? "Ingest API"

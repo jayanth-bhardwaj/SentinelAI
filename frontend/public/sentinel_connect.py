@@ -22,9 +22,7 @@ class ProviderTimeout(Exception):
 
 def run(*command):
     env = {**os.environ, "GH_PROMPT_DISABLED": "1", "AWS_PAGER": ""}
-    env = {k: v for k, v in env.items() if not k.startswith("SENTINEL_DB_")}
-    env.pop("SENTINEL_KEY", None)
-    env.pop("SENTINEL_INGEST", None)
+    env = {k: v for k, v in env.items() if not k.startswith("SENTINEL_")}
     try:
         result = subprocess.run(
             command,
@@ -197,7 +195,7 @@ def azure(target):
     ]
 
 
-def database(target, provider):
+def database(target, provider, *, active=False):
     """Use local configuration only. An alias can never supply a DSN or SQL."""
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,47}", target):
         raise SystemExit("Use a short database alias.")
@@ -242,6 +240,9 @@ def database(target, provider):
                 ) as conn,
                 conn.cursor() as cur,
             ):
+                if active:
+                    cur.execute("SHOW GLOBAL STATUS LIKE 'Threads_running'")
+                    return int(cur.fetchone()[1])
                 cur.execute("SHOW GLOBAL STATUS LIKE 'Threads_connected'")
                 used = int(cur.fetchone()[1])
                 cur.execute("SELECT @@GLOBAL.max_connections")
@@ -258,6 +259,12 @@ def database(target, provider):
                 sslrootcert=ca,
                 options="-c statement_timeout=5000 -c default_transaction_read_only=on",
             ) as conn:
+                if active:
+                    return int(
+                        conn.execute(
+                            "SELECT count(*) FROM pg_stat_activity WHERE state='active' AND pid<>pg_backend_pid()"
+                        ).fetchone()[0]
+                    )
                 used, limit = conn.execute(
                     "SELECT count(*), current_setting('max_connections')::int FROM pg_stat_activity WHERE backend_type = 'client backend'"
                 ).fetchone()
@@ -269,6 +276,8 @@ def database(target, provider):
             file=sys.stderr,
             flush=True,
         )
+        if active:
+            raise SystemExit("No activity sample available.") from None
         data = {"level": "error"}
     else:
         data = {
@@ -371,7 +380,14 @@ def push(report, continuous=False):
                     type(accepted) is not int
                     or type(duplicates) is not int
                     or min(accepted, duplicates) < 0
-                    or accepted + duplicates != len(report["records"])
+                    or accepted + duplicates
+                    != (
+                        len(report["events"])
+                        if "events" in report
+                        else len(report["records"])
+                        if "records" in report
+                        else 1
+                    )
                 ):
                     raise ValueError
                 print(f"Saved {accepted}, already received {duplicates}", flush=True)

@@ -27,7 +27,9 @@ from . import (
     github,
     learning,
     maintenance,
+    operations,
     projects,
+    telemetry,
     websites,
 )
 from .database import ROOT, Audit, Login, Run, User, sessions
@@ -571,7 +573,11 @@ def review_finding(pid: int, rid: int, body: analytics.Review, user: Actor, db: 
 def ask_copilot(pid: int, body: copilot.Question, user: Actor, db: DB):
     project = projects.readable(db, user, pid)
     limit_attempts(("copilot", user.id))
-    incidents = alerts.feed(db, user, pid)
+    incidents = [
+        i
+        for i in alerts.feed(db, user, pid)
+        if i["origin"] not in {"security", "advisory", "monitor"}
+    ]
     rows = analytics.recent(db, pid)
     saved = learning.versions(db, pid)
     db.expunge_all()
@@ -637,8 +643,62 @@ def remove_project(pid: int, user: Actor, db: DB):
 
 
 @app.post("/api/ingest")
-def ingest_event(body: projects.Event | projects.Report, request: Request, db: DB):
+def ingest_event(
+    body: projects.Event | projects.Report | telemetry.Packet, request: Request, db: DB
+):
     return projects.ingest(db, request.headers.get("authorization", ""), body)
+
+
+@app.post("/api/projects/{pid}/services", status_code=201)
+def add_service(pid: int, body: operations.Service, user: Actor, db: DB):
+    if body.project.website:
+        limit_attempts(("website", user.id))
+    return projects.create(
+        db, user, body.project, parent_id=pid, environment=body.environment
+    )
+
+
+@app.get("/api/projects/{pid}/operations")
+def operations_view(pid: int, user: Actor, db: DB):
+    return operations.summary(db, user, pid)
+
+
+@app.post("/api/projects/{pid}/operations")
+def operations_settings(pid: int, body: operations.Options, user: Actor, db: DB):
+    return operations.configure(db, user, pid, body)
+
+
+@app.get("/api/projects/{pid}/explore")
+def explore(
+    pid: int,
+    user: Actor,
+    db: DB,
+    start: int = Query(0, ge=0, le=253402300799),
+    end: int = Query(253402300799, ge=0, le=253402300799),
+    before: int = Query(0, ge=0, le=9007199254740991),
+    origin: str = Query("", max_length=10),
+    trace: str = Query("", max_length=64),
+    route: str = Query("", max_length=96),
+    all_services: bool = False,
+):
+    return operations.explore(
+        db, user, pid, start, end, before, origin, trace, route, all_services
+    )
+
+
+@app.get("/api/projects/{pid}/posture")
+def posture(pid: int, user: Actor, db: DB):
+    return operations.posture(db, user, pid)
+
+
+@app.get("/api/projects/{pid}/window")
+def window(pid: int, user: Actor, db: DB, minutes: int = Query(60, ge=1, le=10080)):
+    return operations.window(db, user, pid, minutes)
+
+
+@app.post("/api/projects/{pid}/incidents/{iid}/triage")
+def case_review(pid: int, iid: int, body: operations.Triage, user: Actor, db: DB):
+    return operations.triage(db, user, pid, iid, body)
 
 
 if (ROOT / "frontend/dist").is_dir():

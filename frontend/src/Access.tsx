@@ -77,7 +77,8 @@ export function Sharing({ id }: { id: number }) {
       <p>
         Invite a registered user by username. After they accept, they can view
         readings, incident notes, source details and analytics, and use Copilot.
-        They cannot make changes or access your ingest key.
+        They can view all linked services, including future services. They
+        cannot make changes or access your ingest key.
       </p>
       {error && (
         <p role="alert">

@@ -32,7 +32,11 @@ const examples: { label: string; kind: Kind }[] = [
   { label: "Authentication errors in JSON logs", kind: "logs" },
   { label: "Custom data from a spreadsheet", kind: "other" },
   { label: "Linux server resource usage", kind: "server" },
-  { label: "Kubernetes pod CPU and memory", kind: "server" },
+  { label: "Kubernetes pod restart count", kind: "other" },
+  { label: "Prometheus metric or Redis usage", kind: "other" },
+  { label: "Google Cloud VM CPU", kind: "server" },
+  { label: "OpenTelemetry request traces", kind: "api" },
+  { label: "Security events and package advisories", kind: "logs" },
   { label: "Python API response time", kind: "api" },
   { label: "WordPress site availability", kind: "api" },
   { label: "Windows server CPU and RAM", kind: "server" },
@@ -257,6 +261,20 @@ export function Advisor({
             Based on keywords in your description. Nothing was sent or
             connected.
           </p>
+          {chosen.length > 1 && (
+            <p>
+              Start with one service. Open Operations → Add service for each
+              extra source and link dependencies in Controls.
+            </p>
+          )}
+          {/kubernetes|prometheus|redis|google cloud|opentelemetry|security|advisories/i.test(
+            query,
+          ) && (
+            <p>
+              After setup, open Operations → Services to download the stream
+              collector. Use a separate service key for each resource.
+            </p>
+          )}
           {chosen.map((k) => (
             <section key={k}>
               <div className="between">

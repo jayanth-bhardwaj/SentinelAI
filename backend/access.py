@@ -130,7 +130,8 @@ def change(db, actor, uid, body, verify):
 
 
 def members(db, user, pid):
-    projects.owned(db, user, pid, True)
+    if projects.owned(db, user, pid, True).parent_id:
+        raise HTTPException(409, "Manage access on the parent project.")
     rows = db.execute(
         select(ProjectAccess, User.username)
         .join(User)
@@ -144,7 +145,8 @@ def members(db, user, pid):
 
 
 def share(db, user, pid, body):
-    projects.owned(db, user, pid, True)
+    if projects.owned(db, user, pid, True).parent_id:
+        raise HTTPException(409, "Manage access on the parent project.")
     target = db.scalar(
         select(User).where(
             User.username == body.username.lower(),
