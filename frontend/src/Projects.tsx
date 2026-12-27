@@ -1007,6 +1007,9 @@ export function Projects({
   const [confirm, ask] = useState<"delete" | "issue" | "revoke" | null>(null);
   const activeProject = useRef<number | undefined>(undefined);
   const serial = useRef(0);
+  const inFlight = useRef<number | null>(null);
+  const retryAt = useRef(0);
+  const delay = useRef(10000);
   const recent = useRef<Entry[]>([]);
   const [prompt, setPrompt] = useState<Prompt>(),
     [selectedRow, pin] = useState<number>();
@@ -1076,6 +1079,7 @@ export function Projects({
   async function refresh() {
     if (current?.id !== activeProject.current) return;
     const id = ++serial.current;
+    inFlight.current = id;
     try {
       if (current) {
         const latest = recent.current[0]?.id;
@@ -1096,22 +1100,46 @@ export function Projects({
         }
         setSpace(next);
       }
+      retryAt.current = 0;
+      delay.current = 10000;
       offline(false);
     } catch (e) {
       if (id === serial.current) {
         if (sessionRejected(e)) leave(true);
-        else offline(true);
+        else {
+          offline(true);
+          delay.current = Math.min(60000, delay.current * 2);
+          retryAt.current = Date.now() + delay.current;
+        }
       }
+    } finally {
+      if (inFlight.current === id) inFlight.current = null;
     }
   }
   useEffect(() => {
-    refresh();
-    const timer = setInterval(() => {
-      if (!document.hidden || notices.desktop) refresh();
-    }, 10000);
+    delay.current = 10000;
+    retryAt.current = 0;
+    void refresh();
+    // A slow response must be allowed to finish. Explicit actions still refresh
+    // immediately, even if they supersede an older request.
+    function poll() {
+      if (document.hidden && !notices.desktop) return;
+      if (inFlight.current === serial.current || Date.now() < retryAt.current)
+        return;
+      void refresh();
+    }
+    function reconnect() {
+      retryAt.current = 0;
+      poll();
+    }
+    const timer = setInterval(poll, 10000);
+    window.addEventListener("online", reconnect);
+    document.addEventListener("visibilitychange", poll);
     return () => {
       serial.current++;
       clearInterval(timer);
+      window.removeEventListener("online", reconnect);
+      document.removeEventListener("visibilitychange", poll);
     };
   }, [current?.id, audit, notices.desktop]);
   async function run(fn: () => Promise<void>) {
@@ -1400,8 +1428,8 @@ export function Projects({
         <main>
           {stale && (
             <p role="alert">
-              Refresh failed. The readings may be out of date.{" "}
-              <button onClick={refresh}>Retry</button>
+              Refresh failed. Showing the last available data while
+              reconnecting. <button onClick={refresh}>Retry</button>
             </p>
           )}
           {error && !setup && <p role="alert">{error}</p>}

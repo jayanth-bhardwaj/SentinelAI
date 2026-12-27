@@ -196,10 +196,12 @@ export function Analytics({
   }, [endpoint, latest, reload]);
   useEffect(() => {
     const due = report?.learning?.due;
-    if (!due) return;
+    if (!due && !report?.learning?.training) return;
     const timer = setTimeout(
       () => refresh((n) => n + 1),
-      Math.max(20000, Math.min(320000, due * 1000 - Date.now() + 17000)),
+      due
+        ? Math.max(20000, Math.min(320000, due * 1000 - Date.now() + 17000))
+        : 5000,
     );
     return () => clearTimeout(timer);
   }, [report]);

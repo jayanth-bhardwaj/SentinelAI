@@ -201,7 +201,7 @@ def review(db, p, rid, body):
             409, "This finding is no longer in the current analysis. Refresh and retry."
         )
     row.reviews = {**(row.reviews or {}), body.metric: body.verdict}
-    p.queue_learning()
+    p.queue_learning(invalidate=True)
     alerts.audit(db, p, f"Reviewed {body.metric} on reading #{rid} · {body.verdict}")
     db.commit()
     return {"verdict": body.verdict}

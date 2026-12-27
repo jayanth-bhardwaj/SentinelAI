@@ -56,3 +56,89 @@ def test_docker_cpu_and_health(monkeypatch):
     (r,) = connector.docker("checkout")
     assert r["cpu_pct"] == 31.25 and r["level"] == "ok" and r["memory_pct"] == 28.2
     assert connector.docker("checkout")[0]["level"] == "error"
+
+
+def test_provider_delivery_recovers_without_resampling(monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+    from urllib.error import HTTPError
+
+    payloads, waits = [], []
+    monkeypatch.setenv("SENTINEL_INGEST", "https://example.org/api/ingest")
+    monkeypatch.setenv("SENTINEL_KEY", "sai_testing")
+
+    def deliver(req, timeout):
+        payloads.append(req.data)
+        if len(payloads) == 1:
+            raise HTTPError(req.full_url, 503, "offline", {"Retry-After": "5"}, None)
+        if len(payloads) < 8:
+            raise TimeoutError
+        return BytesIO(b'{"accepted":1,"duplicates":1}')
+
+    monkeypatch.setattr(
+        connector, "build_opener", lambda _: SimpleNamespace(open=deliver)
+    )
+    monkeypatch.setattr(connector.time, "sleep", waits.append)
+    connector.push({"records": [{"event_id": "a"}, {"event_id": "b"}]}, continuous=True)
+    assert len(set(payloads)) == 1
+    assert waits == [5, 4, 8, 16, 32, 60, 60]
+
+
+def test_provider_delivery_stops_on_rejection_bad_receipt_or_retry_limit(monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+    from urllib.error import HTTPError
+
+    import pytest
+
+    monkeypatch.setenv("SENTINEL_INGEST", "https://example.org/api/ingest")
+    monkeypatch.setenv("SENTINEL_KEY", "sai_testing")
+    waits = []
+    monkeypatch.setattr(connector.time, "sleep", waits.append)
+    report = {"records": [{"event_id": "a"}]}
+
+    def deliver(req, timeout):
+        if response == 401:
+            raise HTTPError(req.full_url, 401, "rejected", {}, None)
+        if response == 503:
+            raise TimeoutError
+        return BytesIO(b'{"accepted":0,"duplicates":0}')
+
+    monkeypatch.setattr(
+        connector, "build_opener", lambda _: SimpleNamespace(open=deliver)
+    )
+    for response, expected in [
+        (401, "HTTP 401"),
+        (200, "Unexpected"),
+        (503, "three attempts"),
+    ]:
+        with pytest.raises(SystemExit, match=expected):
+            connector.push(report, continuous=response != 503)
+    assert waits == [2, 4]
+
+
+def test_slow_provider_recovers_in_watch_mode(monkeypatch):
+    import subprocess
+
+    import pytest
+
+    def run(*args, **kwargs):
+        if not waits:
+            raise subprocess.TimeoutExpired(args, 35)
+        return subprocess.CompletedProcess(args, 0, stdout="exited")
+
+    waits = []
+    monkeypatch.setattr(
+        connector.sys, "argv", ["collector", "docker", "web", "--push", "--watch"]
+    )
+    monkeypatch.setattr(connector.subprocess, "run", run)
+    monkeypatch.setattr(connector.time, "sleep", waits.append)
+
+    def delivered(report, continuous):
+        assert continuous and report["records"][0]["level"] == "error"
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(connector, "push", delivered)
+    with pytest.raises(KeyboardInterrupt):
+        connector.main()
+    assert waits == [60]

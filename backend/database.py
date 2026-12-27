@@ -35,7 +35,9 @@ def connect():
     # imports and training must see commits made while waiting for that lock.
     options = {}
     if make_url(url).get_backend_name() in {"mysql", "mariadb"}:
-        options["isolation_level"] = "READ COMMITTED"
+        options.update(isolation_level="READ COMMITTED", pool_timeout=4)
+        if make_url(url).drivername in {"mysql+pymysql", "mariadb+pymysql"}:
+            options["connect_args"] = {"connect_timeout": 4}
     return create_engine(url, pool_pre_ping=True, pool_recycle=1800, **options)
 
 
@@ -56,7 +58,7 @@ class Login(Base):
     __tablename__ = "user_sessions"
     digest: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
-    expires: Mapped[int] = mapped_column(BigInteger)
+    expires: Mapped[int] = mapped_column(BigInteger, index=True)
 
 
 class Run(Base):
@@ -111,9 +113,14 @@ class Project(Base):
     auto_train: Mapped[bool] = mapped_column(default=True, server_default="1")
     training_due: Mapped[int | None] = mapped_column(BigInteger, index=True)
 
-    def queue_learning(self):
+    training_claim: Mapped[str | None] = mapped_column(String(32))
+
+    def queue_learning(self, *, invalidate=False):
         import time
 
+        if invalidate and self.training_claim:
+            self.training_claim = None
+            self.training_due = None
         if self.auto_train and self.training_due is None:
             self.training_due = int(time.time()) + 60
 

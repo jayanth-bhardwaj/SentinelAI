@@ -1475,3 +1475,184 @@ def test_detector_explanations_match_decisions(engine, monkeypatch):
             },
         )
         assert text in response.json()["facts"][0]
+
+
+def test_health_and_overdue_jobs(engine):
+    from backend.database import Project
+
+    owner = member()
+    project = owner.post(
+        "/api/projects", json={"kind": "server", "name": "Operations"}
+    ).json()
+    c = client()
+    assert c.get("/api/ready").status_code == 200
+    with Session(engine, expire_on_commit=False) as db:
+        p = db.get(Project, project["id"])
+        p.training_due = 1
+        db.commit()
+        assert c.get("/api/health").status_code == 200
+        response = c.get("/api/ready")
+        assert response.status_code == 503 and response.headers["Retry-After"] == "15"
+        assert "Operations" not in response.text
+        p.auto_train = False
+        db.commit()
+        assert c.get("/api/ready").status_code == 200
+        p.next_check = 1
+        db.commit()
+        assert c.get("/api/ready").status_code == 503
+        p.next_check = None
+        db.commit()
+        assert c.get("/api/ready").status_code == 200
+
+
+def test_temporary_db_errors_return_retryable_response(engine):
+    from sqlalchemy.exc import OperationalError, TimeoutError
+
+    def unavailable():
+        raise error
+
+    app.dependency_overrides[sessions] = unavailable
+    for error in [
+        TimeoutError("internal details"),
+        OperationalError("internal details", None, Exception()),
+    ]:
+        response = client().get("/api/health")
+        assert response.status_code == 503 and response.headers["Retry-After"] == "5"
+        assert "internal details" not in response.text
+
+
+def test_bounded_expiry_preserves_active_sessions(engine, monkeypatch):
+    from backend import maintenance
+
+    owner = member()
+    with Session(engine) as db:
+        uid = db.scalar(select(User.id))
+        db.add_all([Login(digest=f"old-{i}", user_id=uid, expires=1) for i in range(5)])
+        db.commit()
+    monkeypatch.setattr(maintenance, "BATCH", 2)
+    assert [maintenance.expire_sessions(engine) for _ in range(4)] == [2, 2, 1, 0]
+    assert owner.get("/api/me").is_success
+
+
+def test_rate_limit_forgets_idle_clients(engine, monkeypatch):
+    from types import SimpleNamespace
+
+    from backend import main
+
+    at = 0
+    monkeypatch.setattr(main, "time", SimpleNamespace(monotonic=lambda: at))
+    main.limit_attempts("first")
+    main.limit_attempts("second")
+    at = 40
+    main.limit_attempts("first")
+    at = 60
+    main.limit_attempts("third")
+    assert list(attempts) == ["first", "third"]
+    main.limit_attempts("first")
+    assert list(attempts["first"]) == [40, 60]
+
+
+@pytest.mark.parametrize(
+    "action", ["pause", "review", "retention", "delete", "new", "replace"]
+)
+def test_training_publish_checks_current_state(engine, monkeypatch, action):
+    from backend import learning
+    from backend.database import ModelVersion, Project
+
+    owner = member()
+    rows = [
+        {"timestamp": 1700000000 + i, "cpu_pct": 20 if i < 39 else 90}
+        for i in range(40)
+    ]
+    project = owner.post(
+        "/api/projects", json={"kind": "server", "name": "Training", "records": rows}
+    ).json()
+    pid = project["id"]
+    path = f"/api/projects/{pid}"
+    fit = learning.fit_version
+
+    def change_during_fit(*args):
+        candidate = fit(*args)
+        assert owner.post(path + "/models", json={"action": "train"}).status_code == 409
+        if action == "pause":
+            assert owner.post(path + "/models", json={"action": "pause"}).is_success
+        elif action == "delete":
+            assert owner.delete(path).is_success
+        elif action == "retention":
+            assert owner.post(
+                path + "/retention", json={"readings": 1000, "confirm": True}
+            ).is_success
+        elif action == "new":
+            assert owner.post(
+                path + "/import",
+                json={"records": [{"timestamp": 1700000040, "cpu_pct": 55}]},
+            ).is_success
+        elif action == "review":
+            report = owner.get(path + "/analytics").json()
+            assert report["learning"]["training"]
+            rid = report["findings"][0]["reading"]
+            assert owner.post(
+                path + "/analytics/" + str(rid),
+                json={"metric": "cpu_pct", "verdict": "confirmed"},
+            ).is_success
+        else:
+            with Session(engine) as other:
+                p = other.get(Project, pid)
+                p.training_claim = "newer-claim"
+                other.commit()
+        return candidate
+
+    monkeypatch.setattr(learning, "fit_version", change_during_fit)
+    with Session(engine) as db:
+        p = db.get(Project, pid)
+        p.training_due = 1
+        db.commit()
+    assert learning.due(engine)
+    with Session(engine) as db:
+        p = db.get(Project, pid)
+        saved = db.scalar(select(ModelVersion))
+        if action == "new":
+            assert saved.report["training"] == 40 and p.training_due is not None
+        else:
+            assert saved is None
+        if action == "replace":
+            assert p.training_claim == "newer-claim"
+        elif action == "delete":
+            assert p is None
+        else:
+            assert p.training_claim is None
+            assert (p.training_due is None) == (action == "pause")
+
+
+def test_training_recovers_failed_and_abandoned_jobs(engine, monkeypatch):
+    from backend import learning
+    from backend.database import ModelVersion, Project
+
+    owner = member()
+    rows = [{"timestamp": 1700000000 + i, "cpu_pct": 20} for i in range(40)]
+    project = owner.post(
+        "/api/projects", json={"kind": "server", "name": "Retry", "records": rows}
+    ).json()
+
+    def fail(*args):
+        raise RuntimeError("fit interrupted")
+
+    with Session(engine) as db:
+        p = db.get(Project, project["id"])
+        p.training_due = 1
+        db.commit()
+    with monkeypatch.context() as patch:
+        patch.setattr(learning, "fit_version", fail)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            learning.due(engine)
+    assert not learning.due(engine)
+    with Session(engine) as db:
+        p = db.get(Project, project["id"])
+        assert p.training_claim is None and p.training_due
+        p.training_due = 1
+        p.training_claim = "abandoned"
+        db.commit()
+    assert learning.due(engine)
+    with Session(engine) as db:
+        assert db.scalar(select(ModelVersion)) is not None
+        assert db.get(Project, project["id"]).training_claim is None

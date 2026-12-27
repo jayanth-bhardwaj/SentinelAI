@@ -254,9 +254,11 @@ async def worker():
 
 async def run_workers():
     from .learning import trainer
+    from .maintenance import cleanup
 
     tasks = [asyncio.create_task(worker()) for _ in range(3)]
     tasks.append(asyncio.create_task(trainer(engine)))
+    tasks.append(asyncio.create_task(cleanup(engine)))
     try:
         await asyncio.gather(*tasks)
     finally:

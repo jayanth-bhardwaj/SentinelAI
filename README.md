@@ -58,6 +58,7 @@ For simulator regression tests only, set `SENTINEL_DEMO=true` on the development
 - Run `python frontend/tests/incidents.py` on a disposable development instance to verify the live ingest and recovery flow. The test substitutes the desktop notification API so no system popups are sent.
 
 - Run `python frontend/tests/learning.py` to check database reports, training, model history, drift, capacity projections and log privacy.
+- Run `python frontend/tests/stability.py` against the disposable development instance to verify slow polling, stale data warnings, retry timing and reconnection.
 - Run `python frontend/tests/monitoring.py` to check host samples, incremental refresh, network history, rules, retention and log filters.
 
 - Run `python frontend/tests/connectors.py` on a disposable development instance to test connector setup, report validation and session revocation. It uses fixture data by default. `LIVE_PUBLIC_GITHUB=1` exercises the GitHub API in the browser.

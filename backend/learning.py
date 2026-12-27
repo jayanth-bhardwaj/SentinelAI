@@ -9,21 +9,24 @@ import math
 import time
 from bisect import bisect_left
 from collections import defaultdict
+from secrets import token_hex
 from statistics import median
 from typing import Literal
 
+from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from . import alerts, analytics
-from .database import ModelVersion, Project
+from .database import ModelVersion, Observation, Project
 from .metrics import FEATURES
 
 MINIMUM = 40
 REFRESH = 24
 WINDOW = 160
 VERSIONS = 3
+LEASE_SECONDS = 300
 log = logging.getLogger(__name__)
 
 
@@ -182,11 +185,14 @@ def series(rows):
     return {k: sorted(v) for k, v in groups.items()}
 
 
-def versions(db, pid):
+def versions(db, pid, *, metadata_only=False):
     result = defaultdict(list)
-    for v in db.scalars(
+    query = (
         select(ModelVersion).filter_by(project_id=pid).order_by(ModelVersion.id.desc())
-    ):
+    )
+    if metadata_only:
+        query = query.options(defer(ModelVersion.artifact))
+    for v in db.scalars(query):
         result[(v.origin, v.metric)].append(v)
     return result
 
@@ -245,31 +251,80 @@ def fit_version(pid, origin, metric, samples, previous, manual):
 
 
 def train(db, p, manual=False):
-    # Caller holds the project row lock. Work is bounded to the latest 1,000 arrivals.
+    """Snapshot under the project lock, then fit without holding a connection."""
     pid = p.id
-    existing = versions(db, pid)
-    count = 0
-    for (origin, metric), samples in series(analytics.recent(db, pid)).items():
-        prior = existing[(origin, metric)]
-        version = fit_version(
-            pid, origin, metric, samples, prior[0] if prior else None, manual
-        )
-        if version is None:
-            continue
-        db.add(version)
-        for expired in prior[VERSIONS - 1 :]:
-            db.delete(expired)
-        count += 1
-    p.training_due = None
-    if count:
-        alerts.audit(db, p, f"Trained {count} monitoring models")
+    now = int(time.time())
+    if p.training_claim and p.training_due and p.training_due > now:
+        raise HTTPException(409, "Training is already in progress.")
+    rows = analytics.recent(db, pid)
+    latest = rows[0].id if rows else 0
+    samples_by_stream = series(rows)
+    existing = versions(db, pid, metadata_only=True)
+    claim = token_hex(16)
+    p.training_claim = claim
+    # A crashed worker leaves the job eligible for another attempt after expiry.
+    p.training_due = now + LEASE_SECONDS
+    db.flush()
+    db.expunge_all()
     db.commit()
-    return count
+
+    candidates = []
+    try:
+        for (origin, metric), samples in samples_by_stream.items():
+            prior = existing[(origin, metric)]
+            version = fit_version(
+                pid, origin, metric, samples, prior[0] if prior else None, manual
+            )
+            if version is not None:
+                candidates.append((version, prior[VERSIONS - 1 :]))
+    except Exception:
+        # Preserve the retry deadline for automatic jobs without blocking a
+        # manual retry. Never clear another worker's replacement claim.
+        failed = db.scalar(
+            select(Project).filter_by(id=pid, training_claim=claim).with_for_update()
+        )
+        if failed:
+            failed.training_claim = None
+            if not failed.auto_train:
+                failed.training_due = None
+            db.commit()
+        raise
+
+    # Pause, changed reviews, reduced retention or a newer job invalidate the fit.
+    p = db.scalar(
+        select(Project).filter_by(id=pid, training_claim=claim).with_for_update()
+    )
+    if not p:
+        db.rollback()
+        if manual:
+            raise HTTPException(409, "Training was superseded. Refresh model history.")
+        return 0
+    for version, expired in candidates:
+        db.add(version)
+        for old in expired:
+            db.delete(old)
+    p.training_claim = None
+    p.training_due = None
+    if (
+        p.auto_train
+        and db.scalar(
+            select(Observation.id)
+            .where(Observation.project_id == pid, Observation.id > latest)
+            .limit(1)
+        )
+        is not None
+    ):
+        p.queue_learning()
+    if candidates:
+        alerts.audit(db, p, f"Trained {len(candidates)} monitoring models")
+    db.commit()
+    return len(candidates)
 
 
 def run_command(db, p, body):
     if body.action == "train":
         return {"saved": train(db, p, True)}
+    p.training_claim = None
     p.auto_train = body.action == "resume"
     p.training_due = int(time.time()) + 60 if p.auto_train else None
     alerts.audit(
@@ -294,16 +349,7 @@ def due(engine):
         )
         if not p:
             return False
-        pid = p.id
-        try:
-            train(db, p)
-        except Exception:
-            db.rollback()
-            p = db.get(Project, pid, with_for_update=True)
-            if p and p.auto_train:
-                p.training_due = int(time.time()) + 300
-                db.commit()
-            raise
+        train(db, p)
         return True
 
 
@@ -342,7 +388,10 @@ def describe(p, rows, saved):
         )
     return {
         "auto": p.auto_train,
-        "due": p.training_due,
+        "due": p.training_due if not p.training_claim else None,
+        "training": bool(
+            p.training_claim and p.training_due and p.training_due > time.time()
+        ),
         "minimum": MINIMUM,
         "refresh": REFRESH,
         "window": WINDOW,

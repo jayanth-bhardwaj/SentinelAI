@@ -325,7 +325,7 @@ def set_retention(db, p, body):
     if body.readings != p.retention:
         if body.readings < p.retention:
             db.execute(delete(ModelVersion).where(ModelVersion.project_id == p.id))
-            p.queue_learning()
+            p.queue_learning(invalidate=True)
         p.retention = body.readings
         trim(db, p)
         record(db, p, f"Changed retention to {p.retention} readings")

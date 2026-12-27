@@ -1,7 +1,7 @@
 import os
 import re
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 from hashlib import sha256
 from secrets import token_urlsafe
 from threading import Lock
@@ -15,10 +15,20 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
 
-from . import alerts, analytics, copilot, github, learning, projects, websites
+from . import (
+    alerts,
+    analytics,
+    copilot,
+    github,
+    learning,
+    maintenance,
+    projects,
+    websites,
+)
 from .database import ROOT, Audit, Login, Run, User, sessions
 from .simulator import Scenario, sample, snapshot
 
@@ -32,7 +42,7 @@ FRAME_COOKIE = "__Host-sentinel-frame"
 TTL = 8 * 3600
 hasher = PasswordHasher()
 dummy = hasher.hash(token_urlsafe(30))
-attempts = defaultdict(deque)
+attempts = OrderedDict()
 lock = Lock()
 
 
@@ -195,12 +205,37 @@ def throttle(request: Request):
 
 def limit_attempts(key):
     with lock:
-        queue = attempts[key]
-        while queue and queue[0] < now() - 60:
+        at = time.monotonic()
+        cutoff = at - 60
+        # Keep keys in last-accepted order. Inactive clients leave no permanent entry.
+        while attempts and next(iter(attempts.values()))[-1] <= cutoff:
+            attempts.popitem(last=False)
+        queue = attempts.setdefault(key, deque())
+        while queue and queue[0] <= cutoff:
             queue.popleft()
         if len(queue) >= 12:
             raise HTTPException(429, "Too many attempts. Wait one minute.")
-        queue.append(now())
+        queue.append(at)
+        attempts.move_to_end(key)
+
+
+@app.exception_handler(PoolTimeout)
+@app.exception_handler(OperationalError)
+async def database_unavailable(request, exc):
+    return JSONResponse(
+        {"detail": "Database unavailable. Try again shortly."},
+        status_code=503,
+        headers={"Retry-After": "5"},
+    )
+
+
+@app.get("/api/ready")
+def ready(db: DB):
+    if maintenance.overdue(db, now()):
+        raise HTTPException(
+            503, "Scheduled work is overdue.", headers={"Retry-After": "15"}
+        )
+    return {"status": "ready"}
 
 
 @app.get("/api/health")

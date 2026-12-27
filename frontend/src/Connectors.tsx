@@ -433,7 +433,9 @@ export function Connection({
           {["aws", "azure", "rds"].includes(provider)
             ? "five minutes"
             : "minute"}{" "}
-          until interrupted. Use Ctrl+C to stop.{" "}
+          until interrupted. During a temporary delivery outage, the connector
+          holds one report in memory and pauses sampling until it can send it.
+          Use Ctrl+C to stop.{" "}
           {provider === "github"
             ? "GitHub projects default to an alert on the first failed run."
             : ""}

@@ -9,9 +9,15 @@ import subprocess
 import sys
 import time
 from datetime import UTC, datetime
+from http.client import HTTPException
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+class ProviderTimeout(Exception):
+    """A read-only provider command timed out before producing a sample."""
 
 
 def run(*command):
@@ -29,6 +35,8 @@ def run(*command):
             env=env,
             stdin=subprocess.DEVNULL,
         )
+    except subprocess.TimeoutExpired:
+        raise ProviderTimeout from None
     except FileNotFoundError:
         raise SystemExit(
             f"Install {command[0]} and check that it is on PATH."
@@ -321,7 +329,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def push(report):
+def push(report, continuous=False):
     endpoint = os.getenv("SENTINEL_INGEST", "")
     key = os.getenv("SENTINEL_KEY", "")
     parsed = urlsplit(endpoint)
@@ -348,17 +356,52 @@ def push(report):
         data=json.dumps(report, allow_nan=False).encode(),
         headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
     )
-    try:
-        with build_opener(NoRedirect).open(req, timeout=15) as response:
-            result = json.loads(response.read(1024))
-            print(
-                f"Saved {int(result['accepted'])}, already received {int(result['duplicates'])}",
-                flush=True,
+    client = build_opener(NoRedirect)
+    # Keep one immutable payload. A lost response may follow a committed write.
+    delay = 2
+    attempt = 0
+    while True:
+        attempt += 1
+        wait = delay
+        try:
+            with client.open(req, timeout=15) as response:
+                result = json.loads(response.read(1024))
+                accepted, duplicates = result["accepted"], result["duplicates"]
+                if (
+                    type(accepted) is not int
+                    or type(duplicates) is not int
+                    or min(accepted, duplicates) < 0
+                    or accepted + duplicates != len(report["records"])
+                ):
+                    raise ValueError
+                print(f"Saved {accepted}, already received {duplicates}", flush=True)
+                return
+        except HTTPError as exc:
+            exc.close()
+            if exc.code not in {408, 429, 500, 502, 503, 504}:
+                raise SystemExit(
+                    f"Delivery rejected (HTTP {exc.code}). Check the project key, source and address."
+                ) from None
+            hint = exc.headers.get("Retry-After", "") if exc.headers else ""
+            if re.fullmatch(r"[0-9]{1,3}", hint):
+                wait = max(delay, min(int(hint), 60))
+        except (OSError, HTTPException):
+            pass
+        except (KeyError, ValueError, TypeError):
+            raise SystemExit(
+                "Unexpected ingest response. Verify the SentinelAI address."
+            ) from None
+        if not continuous and attempt >= 3:
+            raise SystemExit(
+                "Delivery failed after three attempts. Check connectivity and retry."
             )
-    except (OSError, KeyError, ValueError, TypeError):
-        raise SystemExit(
-            "Delivery failed. Check the project type, source, key and reachable ingest URL."
-        ) from None
+        print(
+            f"Delivery interrupted. Retrying the same report in {wait}s.",
+            file=sys.stderr,
+            flush=True,
+        )
+        time.sleep(wait)
+        delay = min(delay * 2, 60)
 
 
 def main():
@@ -395,6 +438,14 @@ def main():
                     "azure": azure,
                 }[provider](target)
             samples.sort(key=lambda s: s["timestamp"])
+        except ProviderTimeout:
+            if not args.watch:
+                raise SystemExit(
+                    "Provider timed out. Check connectivity and retry."
+                ) from None
+            print("Provider timed out. Retrying in 60s.", file=sys.stderr, flush=True)
+            time.sleep(60)
+            continue
         except (
             ValueError,
             KeyError,
@@ -409,7 +460,7 @@ def main():
         if samples:
             report = {"provider": provider, "target": target, "records": samples}
             if args.push:
-                push(report)
+                push(report, continuous=args.watch)
             else:
                 path = Path(args.out or f"sentinel-{provider}.json")
                 try:

@@ -41,6 +41,7 @@ type Stream = {
 };
 export type Learning = {
   auto: boolean;
+  training: boolean;
   due: number | null;
   minimum: number;
   refresh: number;
@@ -129,7 +130,9 @@ export function ModelHistory({
           <button
             className="outline"
             disabled={
-              busy || !data.streams.some((s) => s.count >= data.minimum)
+              busy ||
+              data.training ||
+              !data.streams.some((s) => s.count >= data.minimum)
             }
             onClick={() => command("train")}
           >
@@ -145,6 +148,11 @@ export function ModelHistory({
         </div>
       )}
       {notice && <p role="status">{notice}</p>}
+      {data.training && (
+        <small role="status">
+          Training in progress. New readings can still arrive.
+        </small>
+      )}
       {data.auto && data.due != null && (
         <small>Next training check · {stamp(data.due)}</small>
       )}

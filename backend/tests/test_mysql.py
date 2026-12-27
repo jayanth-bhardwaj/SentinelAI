@@ -102,3 +102,48 @@ def test_overlapping_project_writes(mysql_engine):
         assert learning.train(b, projects.owned(b, user, p.id, True), manual=True) == 1
         assert learning.train(a, projects.owned(a, owner, p.id, True), manual=True) == 0
         assert len(a.scalars(select(ModelVersion)).all()) == 1
+
+
+def test_model_fit_releases_project_for_new_readings(mysql_engine, monkeypatch):
+    from backend import learning, projects
+    from backend.database import Project, User
+
+    with Session(mysql_engine, expire_on_commit=False) as trainer:
+        user = User(username="training-lock", role="Member")
+        trainer.add(user)
+        trainer.flush()
+        p = Project(
+            owner_id=user.id,
+            name="Online",
+            kind="server",
+            created_at=1700000000,
+            metric_name="Value",
+        )
+        trainer.add(p)
+        trainer.flush()
+        rows = [
+            projects.Reading(timestamp=1700000000 + i, cpu_pct=25) for i in range(40)
+        ]
+        projects.save_readings(trainer, p, rows, "file")
+        trainer.commit()
+        fit = learning.fit_version
+
+        def ingest_while_training(*args):
+            assert not trainer.in_transaction()
+            with Session(mysql_engine) as writer:
+                current = writer.get(Project, p.id, with_for_update={"nowait": True})
+                assert current.training_claim
+                projects.save_readings(
+                    writer,
+                    current,
+                    [projects.Reading(timestamp=1700000040, cpu_pct=28)],
+                    "file",
+                )
+                writer.commit()
+            return fit(*args)
+
+        monkeypatch.setattr(learning, "fit_version", ingest_while_training)
+        locked = projects.owned(trainer, user, p.id, True)
+        assert learning.train(trainer, locked, manual=True) == 1
+        current = trainer.get(Project, p.id)
+        assert current.training_due and current.training_claim is None
