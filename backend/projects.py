@@ -21,6 +21,7 @@ from .database import (
     Observation,
     Project,
     ProjectAccess,
+    ReportSchedule,
     User,
     visible_to,
 )
@@ -511,6 +512,7 @@ def remove(db, user, pid):
             "Remove the linked services first. Deleting the root would orphan their data.",
         )
     record(db, p, "Deleted")
+    db.execute(delete(ReportSchedule).where(ReportSchedule.project_id == pid))
     db.execute(delete(Delivery).where(Delivery.project_id == pid))
     # Keep deletion atomic even on SQLite installations without FK enforcement.
     db.execute(delete(ModelVersion).where(ModelVersion.project_id == pid))

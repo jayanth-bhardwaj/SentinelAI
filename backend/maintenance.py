@@ -7,7 +7,7 @@ import time
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from .database import Delivery, Incident, Login, Project
+from .database import Delivery, Incident, Login, Project, ReportSchedule
 
 BATCH = 500
 log = logging.getLogger(__name__)
@@ -20,7 +20,12 @@ def overdue(db, now):
             query = query.where(Project.auto_train.is_(True))
         if db.scalar(query.limit(1)) is not None:
             return True
-    for deadline in (Project.heartbeat_due, Incident.escalate_at, Delivery.due):
+    for deadline in (
+        Project.heartbeat_due,
+        Incident.escalate_at,
+        Delivery.due,
+        ReportSchedule.due,
+    ):
         q = select(deadline).where(deadline < now - 180)
         if deadline is Incident.escalate_at:
             q = q.where(Incident.ended.is_(None), Incident.acknowledged.is_(None))

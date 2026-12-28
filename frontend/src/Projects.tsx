@@ -74,6 +74,7 @@ import {
 } from "./inspect";
 import { guides, type Kind, type Project, type Connector } from "./guides";
 import "./projects.css";
+import { Reports } from "./Reports";
 import { Dashboard } from "./Dashboard";
 import { LayoutDashboard } from "lucide-react";
 import { Operations } from "./Operations";
@@ -117,7 +118,8 @@ const views = [
   "Connect",
   "Settings",
 ] as const;
-type View = (typeof views)[number] | "Inbox" | "Security" | "Dashboard";
+type View =
+  (typeof views)[number] | "Inbox" | "Security" | "Dashboard" | "Reports";
 const preview = location.hostname.endsWith(".preview.chatgpt.site");
 const fmt = (value: number) =>
   value.toLocaleString("en-US", { maximumFractionDigits: 2 });
@@ -1307,15 +1309,17 @@ export function Projects({
     ? "Setup"
     : audit
       ? "Audit log"
-      : view === "Dashboard"
-        ? "Dashboard"
-        : view === "Security"
-          ? "Security Center"
-          : view === "Inbox"
-            ? "Alert inbox"
-            : p
-              ? p.name
-              : "Projects";
+      : view === "Reports"
+        ? "Reports"
+        : view === "Dashboard"
+          ? "Dashboard"
+          : view === "Security"
+            ? "Security Center"
+            : view === "Inbox"
+              ? "Alert inbox"
+              : p
+                ? p.name
+                : "Projects";
   const fileButton = (
     <button disabled={busy} className="primary" onClick={() => start("file")}>
       <UploadCloud size={16} />
@@ -1351,6 +1355,7 @@ export function Projects({
               !current &&
               !setup &&
               !audit &&
+              view !== "Reports" &&
               view !== "Dashboard" &&
               view !== "Inbox" &&
               view !== "Security"
@@ -1367,6 +1372,12 @@ export function Projects({
             onClick={() => go(undefined, "Dashboard")}
           >
             <LayoutDashboard size={18} /> Dashboard
+          </button>
+          <button
+            className={view === "Reports" && !audit ? "selected" : ""}
+            onClick={() => go(undefined, "Reports")}
+          >
+            <FileChartColumn size={18} /> Reports
           </button>
           <button
             className={view === "Inbox" && !audit ? "selected" : ""}
@@ -1526,6 +1537,8 @@ export function Projects({
                 <Administration username={user.username} />
               )}
             </>
+          ) : view === "Reports" ? (
+            <Reports projects={space.projects} />
           ) : view === "Dashboard" ? (
             <Dashboard
               tick={space.revision ?? 0}

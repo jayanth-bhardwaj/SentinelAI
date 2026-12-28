@@ -186,7 +186,10 @@ class Observation(Base):
 
 class Incident(Base):
     __tablename__ = "incidents"
-    __table_args__ = (Index("ix_incident_project_active", "project_id", "ended"),)
+    __table_args__ = (
+        Index("ix_incident_project_active", "project_id", "ended"),
+        Index("ix_incident_opened", "project_id", "opened"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[int] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE")
@@ -218,6 +221,21 @@ class ProjectAccess(Base):
     )
     invited: Mapped[int] = mapped_column(BigInteger)
     accepted: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class ReportSchedule(Base):
+    __tablename__ = "report_schedules"
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    target_bp: Mapped[int | None]
+    cadence: Mapped[str] = mapped_column(String(8))
+    boundary: Mapped[int | None] = mapped_column(BigInteger)
+    due: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    token: Mapped[str | None] = mapped_column(String(32))
+    attempts: Mapped[int] = mapped_column(default=0)
+    state: Mapped[str] = mapped_column(String(12))
+    last_sent: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class Delivery(Base):

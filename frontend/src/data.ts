@@ -88,7 +88,12 @@ export function forgetSession() {
 export async function api<T>(
   path: string,
   body?: unknown,
-  auth?: { probe?: string; tab?: boolean; remove?: boolean },
+  auth?: {
+    probe?: string;
+    tab?: boolean;
+    remove?: boolean;
+    download?: boolean;
+  },
 ): Promise<T> {
   const response = await fetch("/api/" + path, {
     signal: AbortSignal.timeout(
@@ -130,6 +135,7 @@ export async function api<T>(
       detail?.code,
     );
   }
+  if (auth?.download) return (await response.blob()) as T;
   return response.json();
 }
 

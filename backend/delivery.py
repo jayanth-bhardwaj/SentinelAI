@@ -75,6 +75,21 @@ def notify(db, p, i, event):
         )
 
 
+def send_mail(msg):
+    with smtplib.SMTP_SSL(
+        os.environ["SENTINEL_SMTP_HOST"],
+        int(os.getenv("SENTINEL_SMTP_PORT", "465")),
+        timeout=8,
+        context=ssl.create_default_context(),
+    ) as conn:
+        if os.getenv("SENTINEL_SMTP_USER"):
+            conn.login(
+                os.environ["SENTINEL_SMTP_USER"],
+                os.environ["SENTINEL_SMTP_PASSWORD"],
+            )
+        conn.send_message(msg)
+
+
 def transmit(channel, target, payload):
     # Text includes identifiers and enums only. No notes, URLs, identities or raw evidence.
     summary = "SentinelAI • service #{service} • incident #{incident} • {severity} • {signal} • {event}".format(
@@ -86,18 +101,7 @@ def transmit(channel, target, payload):
         msg["From"] = os.environ["SENTINEL_SMTP_FROM"]
         msg["To"] = target
         msg.set_content(summary)
-        with smtplib.SMTP_SSL(
-            os.environ["SENTINEL_SMTP_HOST"],
-            int(os.getenv("SENTINEL_SMTP_PORT", "465")),
-            timeout=8,
-            context=ssl.create_default_context(),
-        ) as conn:
-            if os.getenv("SENTINEL_SMTP_USER"):
-                conn.login(
-                    os.environ["SENTINEL_SMTP_USER"],
-                    os.environ["SENTINEL_SMTP_PASSWORD"],
-                )
-            conn.send_message(msg)
+        send_mail(msg)
         return
     url = urlsplit(target)
     if (

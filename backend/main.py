@@ -5,7 +5,7 @@ from collections import OrderedDict, deque
 from hashlib import sha256
 from secrets import token_urlsafe
 from threading import Lock
-from typing import Annotated
+from typing import Annotated, Literal
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
@@ -31,6 +31,8 @@ from . import (
     maintenance,
     operations,
     projects,
+    report_files,
+    reports,
     response,
     telemetry,
     websites,
@@ -713,6 +715,37 @@ def incident_report(pid: int, iid: int, user: Actor, db: DB):
 @app.get("/api/dashboard/security")
 def security_queue(user: Actor, db: DB):
     return response.security_queue(db, user)
+
+
+@app.get("/api/projects/{pid}/reports")
+def service_report(
+    pid: int,
+    user: Actor,
+    db: DB,
+    period: reports.Period = "daily",
+    anchor: int | None = Query(None, ge=0, le=253402300799),
+    output: Literal["json", "pdf", "csv"] = "json",
+):
+    if output != "json":
+        limit_attempts(("export", user.id))
+    report = reports.read(db, user, pid, period, anchor)
+    if output == "json":
+        return report
+    db.rollback()
+    data = report["report"]
+    pdf = output == "pdf"
+    return Response(
+        report_files.pdf_bytes(data) if pdf else report_files.csv_bytes(data),
+        media_type="application/pdf" if pdf else "text/csv",
+        headers={
+            "Content-Disposition": f'attachment; filename="sentinel-{pid}-{data["start"]}.{output}"'
+        },
+    )
+
+
+@app.post("/api/projects/{pid}/report-settings")
+def report_settings(pid: int, body: reports.Settings, user: Actor, db: DB):
+    return reports.configure(db, user, pid, body)
 
 
 @app.get("/api/dashboard")
