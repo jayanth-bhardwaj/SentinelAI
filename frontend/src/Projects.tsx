@@ -74,6 +74,8 @@ import {
 } from "./inspect";
 import { guides, type Kind, type Project, type Connector } from "./guides";
 import "./projects.css";
+import { Dashboard } from "./Dashboard";
+import { LayoutDashboard } from "lucide-react";
 import { Operations } from "./Operations";
 
 const icons = {
@@ -115,7 +117,7 @@ const views = [
   "Connect",
   "Settings",
 ] as const;
-type View = (typeof views)[number] | "Inbox" | "Security";
+type View = (typeof views)[number] | "Inbox" | "Security" | "Dashboard";
 const preview = location.hostname.endsWith(".preview.chatgpt.site");
 const fmt = (value: number) =>
   value.toLocaleString("en-US", { maximumFractionDigits: 2 });
@@ -1303,13 +1305,15 @@ export function Projects({
     ? "Setup"
     : audit
       ? "Audit log"
-      : view === "Security"
-        ? "Security Center"
-        : view === "Inbox"
-          ? "Alert inbox"
-          : p
-            ? p.name
-            : "Projects";
+      : view === "Dashboard"
+        ? "Dashboard"
+        : view === "Security"
+          ? "Security Center"
+          : view === "Inbox"
+            ? "Alert inbox"
+            : p
+              ? p.name
+              : "Projects";
   const fileButton = (
     <button disabled={busy} className="primary" onClick={() => start("file")}>
       <UploadCloud size={16} />
@@ -1345,6 +1349,7 @@ export function Projects({
               !current &&
               !setup &&
               !audit &&
+              view !== "Dashboard" &&
               view !== "Inbox" &&
               view !== "Security"
                 ? "selected"
@@ -1354,6 +1359,12 @@ export function Projects({
           >
             <FolderKanban size={18} />
             Projects
+          </button>
+          <button
+            className={view === "Dashboard" && !audit ? "selected" : ""}
+            onClick={() => go(undefined, "Dashboard")}
+          >
+            <LayoutDashboard size={18} /> Dashboard
           </button>
           <button
             className={view === "Inbox" && !audit ? "selected" : ""}
@@ -1513,6 +1524,13 @@ export function Projects({
                 <Administration username={user.username} />
               )}
             </>
+          ) : view === "Dashboard" ? (
+            <Dashboard
+              tick={space.at}
+              open={go}
+              refresh={refresh}
+              writable={canWrite}
+            />
           ) : view === "Inbox" ? (
             <AlertInbox items={feed} open={openAlert} notifications={notices} />
           ) : !p ? (

@@ -152,7 +152,7 @@ const recommendations: Record<string, string> = {
   silence:
     "Check the collector process, destination and last receipt. A fresh delivery closes the gap.",
 };
-function useData<T>(url: string, tick: number) {
+export function useData<T>(url: string, tick: number) {
   const [state, set] = useState<{ url: string; data: T }>();
   const [error, fail] = useState("");
   useEffect(() => {

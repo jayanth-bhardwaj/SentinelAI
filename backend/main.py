@@ -24,6 +24,7 @@ from . import (
     alerts,
     analytics,
     copilot,
+    dashboard,
     github,
     learning,
     maintenance,
@@ -656,6 +657,11 @@ def add_service(pid: int, body: operations.Service, user: Actor, db: DB):
     return projects.create(
         db, user, body.project, parent_id=pid, environment=body.environment
     )
+
+
+@app.get("/api/dashboard")
+def overview_dashboard(user: Actor, db: DB, minutes: int = Query(60, ge=5, le=10080)):
+    return dashboard.read(db, user, minutes)
 
 
 @app.get("/api/projects/{pid}/operations")

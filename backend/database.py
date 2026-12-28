@@ -120,6 +120,8 @@ class Project(Base):
         ForeignKey("projects.id", name="fk_service_root"), index=True
     )
     ops: Mapped[dict | None] = mapped_column(JSON)
+    collector: Mapped[dict | None] = mapped_column(JSON)
+    response_policy: Mapped[dict | None] = mapped_column(JSON)
     heartbeat_due: Mapped[int | None] = mapped_column(BigInteger, index=True)
 
     training_claim: Mapped[str | None] = mapped_column(String(32))
@@ -165,6 +167,7 @@ class ModelVersion(Base):
 class Observation(Base):
     __tablename__ = "observations"
     __table_args__ = (
+        Index("ix_project_received", "project_id", "received"),
         Index("ix_project_recent", "project_id", "id"),
         UniqueConstraint("project_id", "event_key", name="uq_observation_key"),
     )

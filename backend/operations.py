@@ -139,6 +139,37 @@ def participants(db, root):
     return people
 
 
+def reporting_state(s, last, now, monitor_open):
+    cfg = options(s)
+    state = "Waiting"
+    if last:
+        state = (
+            "Historical"
+            if last.origin == "file" or last.origin.endswith("-log")
+            else "Reporting"
+        )
+        if (
+            state == "Reporting"
+            and last.origin != "github"
+            and now - last.received
+            > (
+                cfg["interval"] * 2 + 5
+                if last.origin == "website"
+                else 900
+                if last.origin in ("aws", "azure", "rds")
+                else 300
+            )
+        ):
+            state = "Stale"
+    if s.website and not s.next_check:
+        state = "Paused"
+    if s.website and s.next_check and s.next_check < now - 180:
+        state = "Overdue"
+    if (s.heartbeat_due and s.heartbeat_due <= now) or monitor_open:
+        state = "Overdue"
+    return state
+
+
 def summary(db, user, pid):
     p = projects.readable(db, user, pid)
     group = family(db, p)
@@ -181,35 +212,9 @@ def summary(db, user, pid):
         last = latest.get(s.id)
         cfg = options(s)
         opened = [i for i in cases if i.project_id == s.id]
-        state = "Waiting"
-        if last:
-            state = (
-                "Historical"
-                if last.origin == "file" or last.origin.endswith("-log")
-                else "Reporting"
-            )
-            if (
-                state == "Reporting"
-                and last.origin != "github"
-                and now - last.received
-                > (
-                    cfg["interval"] * 2 + 5
-                    if last.origin == "website"
-                    else 900
-                    if last.origin in ("aws", "azure", "rds")
-                    else 300
-                )
-            ):
-                state = "Stale"
-        if s.website and not s.next_check:
-            state = "Paused"
-        if s.website and s.next_check and s.next_check < now - 180:
-            state = "Overdue"
-        if (s.heartbeat_due and s.heartbeat_due <= now) or any(
-            i.origin == "monitor" for i in opened
-        ):
-            state = "Overdue"
-        reporting = state
+        reporting = state = reporting_state(
+            s, last, now, any(i.origin == "monitor" for i in opened)
+        )
         if opened:
             state = "Incident"
         nodes.append(
