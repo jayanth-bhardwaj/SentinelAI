@@ -16,19 +16,20 @@ from sqlalchemy.orm import Session
 
 from .alerts import audit
 from .database import Delivery, Incident, Project, User
+from .private_settings import required, secret
 
 log = logging.getLogger(__name__)
 
 
 def destinations(uid):
     try:
-        config = json.loads(os.getenv("SENTINEL_DESTINATIONS", "{}")).get(str(uid), {})
+        config = json.loads(secret("SENTINEL_DESTINATIONS", "{}")).get(str(uid), {})
         return {
             k: v
             for k, v in config.items()
             if k in {"slack", "teams", "webhook", "email"} and isinstance(v, str) and v
         }
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RuntimeError):
         return {}
 
 
@@ -85,7 +86,7 @@ def send_mail(msg):
         if os.getenv("SENTINEL_SMTP_USER"):
             conn.login(
                 os.environ["SENTINEL_SMTP_USER"],
-                os.environ["SENTINEL_SMTP_PASSWORD"],
+                required("SENTINEL_SMTP_PASSWORD"),
             )
         conn.send_message(msg)
 

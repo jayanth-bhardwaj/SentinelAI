@@ -7,7 +7,15 @@ import time
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from .database import Delivery, Incident, Login, Project, ReportSchedule
+from .database import (
+    Delivery,
+    Incident,
+    Login,
+    ModelVersion,
+    Observation,
+    Project,
+    ReportSchedule,
+)
 
 BATCH = 500
 log = logging.getLogger(__name__)
@@ -25,6 +33,7 @@ def overdue(db, now):
         Incident.escalate_at,
         Delivery.due,
         ReportSchedule.due,
+        Project.purge_at,
     ):
         q = select(deadline).where(deadline < now - 180)
         if deadline is Incident.escalate_at:
@@ -51,6 +60,43 @@ def expire_sessions(engine):
             )
             db.commit()
         return len(keys)
+
+
+def expire_readings(db, p, now):
+    p.purge_at = now + 86400 if p.retention_days else None
+    if p.retention_days:
+        removed = db.execute(
+            delete(Observation).where(
+                Observation.project_id == p.id,
+                Observation.received < now - p.retention_days * 86400,
+            )
+        )
+        if removed.rowcount:
+            db.execute(delete(ModelVersion).where(ModelVersion.project_id == p.id))
+            p.queue_learning(invalidate=True)
+
+
+def purge(engine):
+    now = int(time.time())
+    with Session(engine) as db:
+        p = db.scalar(
+            select(Project)
+            .where(Project.purge_at <= now)
+            .order_by(Project.purge_at)
+            .limit(1)
+            .with_for_update(skip_locked=True)
+        )
+        if not p:
+            return False
+        expire_readings(db, p, now)
+        db.commit()
+        return True
+
+
+async def retention(engine):
+    while True:
+        worked = await asyncio.to_thread(purge, engine)
+        await asyncio.sleep(0.3 if worked else 60)
 
 
 async def cleanup(engine):

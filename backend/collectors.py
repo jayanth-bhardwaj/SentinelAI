@@ -27,8 +27,8 @@ def onboard(db, user, pid, body):
         raise HTTPException(409, "Choose a root project you own.")
     existing = list(db.scalars(select(Project.name).where(Project.owner_id == user.id)))
     names = {n.casefold() for n in existing}
-    if len(existing) + len(body.services) > 50:
-        raise HTTPException(409, "This would exceed the account limit of 50 services.")
+    if len(existing) + len(body.services) > (user.project_limit or 50):
+        raise HTTPException(409, "This would exceed the account service quota.")
     for item in body.services:
         p = item.project
         if p.website or p.records:
@@ -201,7 +201,7 @@ def receive(db, auth, signal, body):
         result = telemetry.store(db, p, telemetry.Packet(events=list(seen.values())))
         totals["accepted"] += result["accepted"]
         totals["duplicates"] += result["duplicates"] + len(batch) - len(seen)
-    projects.record_delivery(p, totals, "otlp/1", rejected)
+    projects.record_delivery(db, p, totals, "otlp/1", rejected)
     db.commit()
     if rejected:
         return {

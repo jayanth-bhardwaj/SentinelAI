@@ -7,15 +7,16 @@ An existing project is the first service in its own workspace. Its ID, live key,
 Back up the database as described in [Recovery](recovery.md). From the repository root with the correct database selected, stop writers and workers for the migration. Run the following commands in the project's activated environment.
 
 ```sh
+python -m pip install -r backend/requirements.txt
 python -m alembic upgrade head
 python -m alembic check
 npm --prefix frontend ci
 npm --prefix frontend run build
 ```
 
-Restart the API and any separate worker with matching settings. Revision `ae34081bf573` adds nullable collector and response policy fields plus an index for each service’s arrival times. Allow time and free disk space to build the index. Downgrading this revision removes those settings and counters. Restore a verified backup to recover them. The previous revision `f2c41e7ac8db` adds a project parent relationship, operations settings, indexed deadlines and trace IDs, incident triage and a notification queue. Schema rollback refuses to discard existing service links. Preserve the database and restore the previous snapshot with matching code if a rollback is necessary. Do not run an earlier release against a populated service hierarchy.
+Restart the API and any separate worker with matching settings. Revision `cc71da6e3a09` adds nullable device, organization, quota and retention fields and indexes for session and administrative queries. Revision `b7c0e1150a12` adds [service reporting](reporting.md) and an incident time index. No recurring reports, team grants or age limits are enabled by migration. Downgrade removes these settings. Revision `ae34081bf573` adds nullable collector and response policy fields plus an index for each service’s arrival times. Allow time and free disk space to build the index. Downgrading this revision removes those settings and counters. Restore a verified backup to recover them. The previous revision `f2c41e7ac8db` adds a project parent relationship, operations settings, indexed deadlines and trace IDs, incident triage and a notification queue. Schema rollback refuses to discard existing service links. Preserve the database and restore the previous snapshot with matching code if a rollback is necessary. Do not run an earlier release against a populated service hierarchy.
 
-Follow [Deployment](deployment.md) for worker startup. Scheduled work requires an awake server and worker. External collectors need a reachable HTTPS endpoint. No extra backend packages are required. Run the collector on an authorized host with access to the resource.
+Follow [Deployment](deployment.md) for worker startup. Scheduled work requires an awake server and worker. External collectors need a reachable HTTPS endpoint. Install the updated requirements on the API and worker for PDF generation. Run the collector on an authorized host with access to the resource.
 
 ## Workspace dashboard
 
@@ -30,7 +31,7 @@ Choose **Open security cases** to filter to affected services and see the latest
 1. Open a project and select **Operations → Services → Add service**. Choose the environment, name, type and optional custom measure. An existing project defaults to the production label. Correct this under **Controls** if needed. The label is organizational and makes no changes to deployed infrastructure.
 2. Select **Connect** for that service. Use the existing website, file, provider or ingest flow. Each service has independent credentials, rules, retention and history. Use separate keys for different machines or resources. All services and root projects count toward the 50-item account limit and need unique names for the account.
 3. Choose **Controls → Depends on** to link resources in the same project. Arrows point toward the dependency. A circular link is rejected. The diagram displays the selected service and its direct neighbors. Filtering by environment hides other environments from the map.
-4. Share from the parent project's Settings. An accepted viewer can read all current and future services, including incident reports and application security evidence. Only an eligible owner can change settings and triage cases. Assignment to an accepted member does not grant write privileges. Revoke at the parent to remove access to every linked service.
+4. Share from the parent project's Settings. An accepted viewer can read all current and future services, including incident reports and application security evidence. Only an eligible owner can change settings and triage cases. Assignment to an accepted member does not grant write privileges. To delegate incident notes or acknowledgement, use [team permissions](access.md#organization-and-teams). Revoke at the parent to remove access to every linked service.
 5. Remove a service only if its data can be deleted. This removes its pending deliveries and dependency links. A parent cannot be deleted while linked services remain.
 
 ### Bulk creation and connector checks

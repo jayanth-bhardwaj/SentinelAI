@@ -4,6 +4,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
+Environment=SENTINEL_BACKUP_STATUS=/var/lib/sentinel-backup-status/verified
 User=sentinelai
 Group=sentinelai
 WorkingDirectory=/opt/sentinelai

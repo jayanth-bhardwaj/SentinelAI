@@ -20,7 +20,9 @@ class Input(BaseModel):
 
 class AccountChange(Input):
     password: str = Field(min_length=12, max_length=128)
-    action: Literal["suspend", "reactivate", "role", "revoke"]
+    action: Literal["suspend", "reactivate", "role", "revoke", "quotas"]
+    project_limit: int | None = Field(default=None, ge=1, le=50)
+    ingest_limit: int | None = Field(default=None, ge=0, le=1000000)
     role: Literal["Viewer", "Member", "Analyst", "Administrator"] | None = None
 
 
@@ -71,6 +73,8 @@ def accounts(db, user, after):
                 "id": u.id,
                 "username": u.username,
                 "role": u.role,
+                "project_limit": u.project_limit or 50,
+                "ingest_limit": u.ingest_limit or 0,
                 "suspended": u.suspended,
             }
             for u in users[:50]
@@ -109,7 +113,13 @@ def change(db, actor, uid, body, verify):
     target = locked.get(uid)
     if target is None:
         raise HTTPException(404, "Account not found.")
-    if body.action == "role":
+    if body.action == "quotas":
+        if body.project_limit is None or body.ingest_limit is None:
+            raise HTTPException(422, "Set both quotas.")
+        target.project_limit = body.project_limit
+        target.ingest_limit = body.ingest_limit
+        action = f"Set quotas · {target.project_limit} services · {target.ingest_limit}/minute"
+    elif body.action == "role":
         if target.role == body.role:
             raise HTTPException(409, "This role is already assigned.")
         action = f"Changed {target.role} to {body.role}"
@@ -122,7 +132,8 @@ def change(db, actor, uid, body, verify):
             raise HTTPException(409, "Account state already changed. Refresh the list.")
         target.suspended = suspend
         action = "Suspended" if suspend else "Reactivated"
-    db.execute(delete(Login).where(Login.user_id == uid))
+    if body.action != "quotas":
+        db.execute(delete(Login).where(Login.user_id == uid))
     record(db, actor.id, f"Admin · {action} · {target.username}")
     record(db, uid, f"{action} by {actor.username}")
     db.commit()

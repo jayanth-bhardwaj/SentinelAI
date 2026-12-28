@@ -9,7 +9,7 @@ from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import delete, func, select
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from . import alerts, websites
@@ -239,6 +239,7 @@ def describe(p, viewer=None):
         "description": p.description,
         "metric_name": p.metric_name,
         "retention": p.retention,
+        "retention_days": p.retention_days or 0,
         "key_active": p.key_digest is not None,
         "website": p.website,
         "connector": p.connector,
@@ -258,6 +259,8 @@ def list_projects(db, user):
 
 
 def history(db, user, pid, after=0):
+    from .governance import permission
+
     project = readable(db, user, pid)
     entries = db.scalars(
         select(Observation)
@@ -266,7 +269,13 @@ def history(db, user, pid, after=0):
         .limit(1000)
     )
     return {
-        "project": describe(project, user.id),
+        "project": {
+            **describe(project, user.id),
+            "permission": permission(db, user, project),
+        },
+        "oldest": db.scalar(select(func.min(Observation.id)).filter_by(project_id=pid))
+        if after
+        else None,
         "rules": alerts.rules(project),
         "incidents": alerts.feed(db, user, pid),
         "notifications": alerts.feed(db, user),
@@ -350,20 +359,31 @@ def save_readings(db, p, rows, origin):
 
 
 class Retention(Payload):
+    days: int | None = Field(default=None, ge=0, le=3650)
     readings: Literal[1000, 5000, 10000]
     confirm: bool = False
 
 
 def set_retention(db, p, body):
-    if body.readings < p.retention and not body.confirm:
+    from .maintenance import expire_readings
+
+    days = (p.retention_days or 0) if body.days is None else body.days
+    shorter = days and (not p.retention_days or days < p.retention_days)
+    if (body.readings < p.retention or shorter) and not body.confirm:
         raise HTTPException(409, "Confirm the lower limit to remove older readings.")
-    if body.readings != p.retention:
+    if body.readings != p.retention or days != (p.retention_days or 0):
         if body.readings < p.retention:
             db.execute(delete(ModelVersion).where(ModelVersion.project_id == p.id))
             p.queue_learning(invalidate=True)
         p.retention = body.readings
+        p.retention_days = days or None
+        expire_readings(db, p, int(time.time()))
         trim(db, p)
-        record(db, p, f"Changed retention to {p.retention} readings")
+        record(
+            db,
+            p,
+            f"Changed retention to {p.retention} readings · {days or 'unlimited'} days",
+        )
         db.commit()
     return describe(p)
 
@@ -447,11 +467,12 @@ def create(db, user, body, *, parent_id=None, environment="production"):
         root = owned(db, user, parent_id, True)
         if root.parent_id:
             raise HTTPException(422, "Add services to the root project.")
-    if (
-        db.scalar(select(func.count()).select_from(Project).filter_by(owner_id=user.id))
-        >= 50
-    ):
-        raise HTTPException(409, "This workspace already has 50 projects and services.")
+    if db.scalar(
+        select(func.count()).select_from(Project).filter_by(owner_id=user.id)
+    ) >= (user.project_limit or 50):
+        raise HTTPException(
+            409, "This workspace has reached its project and service quota."
+        )
     result = insert_project(db, user, body, parent_id, environment, verified)
     db.commit()
     return result
@@ -547,7 +568,29 @@ def authenticate_source(db, authorization):
     return p
 
 
-def record_delivery(p, result, version, rejected=0):
+def record_delivery(db, p, result, version, rejected=0):
+    # Bound unique committed records, including OTLP. Roll back the whole packet on overflow.
+    limit = db.scalar(select(User.ingest_limit).where(User.id == p.owner_id))
+    if limit and result["accepted"]:
+        now = int(time.time())
+        minute = now // 60
+        count = (
+            case((Project.bucket == minute, func.coalesce(Project.used, 0)), else_=0)
+            + result["accepted"]
+        )
+        changed = db.execute(
+            update(Project)
+            .where(Project.id == p.id, count <= limit)
+            .ordered_values((Project.used, count), (Project.bucket, minute))
+            .execution_options(synchronize_session=False)
+        )
+        if changed.rowcount != 1:
+            db.rollback()
+            raise HTTPException(
+                429,
+                "Service ingestion quota exceeded. Retry in the next minute or split the batch.",
+                headers={"Retry-After": str(60 - now % 60)},
+            )
     stats = p.collector or {}
     p.collector = {
         "version": version
@@ -570,6 +613,6 @@ def ingest(db, authorization, event, version=""):
         result = report(db, p, event, True)
     else:
         result = save_readings(db, p, [event], "api")
-    record_delivery(p, result, version)
+    record_delivery(db, p, result, version)
     db.commit()
     return result

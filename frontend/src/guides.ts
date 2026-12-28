@@ -48,6 +48,8 @@ export type Project = {
   metric_name: string;
   created_at: number;
   retention: number;
+  retention_days?: number;
+  permission?: "owner" | "viewer" | "responder" | "contributor";
   key_active: boolean;
   website: string | null;
   next_check: number | null;

@@ -188,7 +188,8 @@ def evaluate(db, p, row):
     p.alert_state = state
 
 
-def update(db, p, iid, body):
+def update(db, p, iid, body, actor=None):
+    suffix = f" by {actor}" if actor else ""
     i = db.scalar(select(Incident).filter_by(project_id=p.id, id=iid).with_for_update())
     if not i:
         raise HTTPException(404, "Incident not found.")
@@ -205,14 +206,17 @@ def update(db, p, iid, body):
             raise HTTPException(409, "This incident is already acknowledged.")
         i.acknowledged = at
         i.escalate_at = None
-        audit(db, p, f"Acknowledged incident #{iid}")
+        audit(db, p, f"Acknowledged incident #{iid}{suffix}")
     if body.action in {"note", "dismiss"}:
         if not body.note:
             raise HTTPException(422, "Enter a note or reason first.")
         if len(i.notes) >= 50 and body.action == "note":
             raise HTTPException(409, "This incident already has 50 notes.")
-        i.notes = [*i.notes, {"at": at, "text": body.note}]
-        audit(db, p, f"Added note to incident #{iid}")
+        i.notes = [
+            *i.notes,
+            {"at": at, "text": body.note, **({"by": actor} if actor else {})},
+        ]
+        audit(db, p, f"Added note to incident #{iid}{suffix}")
     if body.action == "dismiss":
         i.ended = at
         i.outcome = "Dismissed"
@@ -225,7 +229,8 @@ def update(db, p, iid, body):
             state[key] = {"at": state.get(key, {}).get("at", 0)}
         p.alert_state = state
         audit(db, p, f"Dismissed incident #{iid} without verified recovery")
-    i.unread = False
+    if not actor or body.action == "acknowledge":
+        i.unread = False
     db.commit()
     return {"ok": True}
 

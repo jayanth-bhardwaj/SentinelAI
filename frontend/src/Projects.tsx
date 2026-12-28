@@ -74,6 +74,7 @@ import {
 } from "./inspect";
 import { guides, type Kind, type Project, type Connector } from "./guides";
 import "./projects.css";
+import { Governance } from "./Governance";
 import { Reports } from "./Reports";
 import { Dashboard } from "./Dashboard";
 import { LayoutDashboard } from "lucide-react";
@@ -101,6 +102,7 @@ type Entry = Reading & {
 };
 type History = {
   version?: number;
+  oldest?: number | null;
   project: Project;
   readings: Entry[];
   now: number;
@@ -755,11 +757,14 @@ function Retention({
 }: {
   project: Project;
   disabled: boolean;
-  save: (readings: number) => void;
+  save: (readings: number, days: number) => void;
 }) {
   const [count, choose] = useState(project.retention);
   const [confirmed, confirm] = useState(false);
-  const lower = count < project.retention;
+  const [days, limit] = useState(project.retention_days || 0);
+  const lower =
+    count < project.retention ||
+    (days > 0 && (!project.retention_days || days < project.retention_days));
   return (
     <section className="retention">
       <h3>Reading retention</h3>
@@ -784,12 +789,33 @@ function Retention({
             </option>
           ))}
         </select>
+        <label>
+          Maximum age in days · 0 disables age limits
+          <input
+            aria-label="Maximum age in days"
+            disabled={disabled}
+            type="number"
+            min="0"
+            max="3650"
+            value={days}
+            onChange={(e) => {
+              limit(Number(e.target.value));
+              confirm(false);
+            }}
+          />
+        </label>
         <button
           className="outline"
           disabled={
-            disabled || count === project.retention || (lower && !confirmed)
+            disabled ||
+            !Number.isInteger(days) ||
+            days < 0 ||
+            days > 3650 ||
+            (count === project.retention &&
+              days === (project.retention_days || 0)) ||
+            (lower && !confirmed)
           }
-          onClick={() => save(count)}
+          onClick={() => save(count, days)}
         >
           Save retention
         </button>
@@ -802,7 +828,7 @@ function Retention({
             onChange={(e) => confirm(e.target.checked)}
           />
           I understand that saving permanently removes readings and reviews
-          beyond the latest {fmt(count)} and clears saved models. Automatic
+          outside the selected limits and can clear saved models. Automatic
           training can rebuild them from retained readings.
         </label>
       )}
@@ -1118,6 +1144,11 @@ export function Projects({
           "projects/" + current.id + (latest ? "?after=" + latest : ""),
         );
         if (id !== serial.current) return;
+        if (latest && next.oldest !== undefined) {
+          const floor = next.oldest;
+          recent.current =
+            floor === null ? [] : recent.current.filter((r) => r.id >= floor);
+        }
         if (next.readings.length)
           recent.current = next.readings.concat(recent.current).slice(0, 1000);
         read({ ...next, version: id, readings: recent.current });
@@ -1532,6 +1563,9 @@ export function Projects({
                 open={(pr) => go(pr, "Connect")}
                 refreshAt={space.at}
               />
+              {user.role !== "Viewer" && (
+                <Governance admin={user.role === "Administrator"} />
+              )}
               <ChangePassword done={() => leave()} />
               {user.role === "Administrator" && (
                 <Administration username={user.username} />
@@ -1628,7 +1662,7 @@ export function Projects({
                           <span>
                             {pr.name}
                             <small>
-                              {pr.shared ? "Shared · Read only · " : ""}
+                              {pr.shared ? "Shared · " : ""}
                               {pr.connector
                                 ? providerName(pr.connector.provider) +
                                   " · " +
@@ -1704,7 +1738,16 @@ export function Projects({
               <div className="between heading">
                 <div>
                   <h1>{p.name}</h1>
-                  {p.shared && <small>Shared project · Read only</small>}
+                  {p.shared && (
+                    <small>
+                      Shared project ·{" "}
+                      {p.permission === "responder"
+                        ? "Responder"
+                        : p.permission === "contributor"
+                          ? "Contributor"
+                          : "Read only"}
+                    </small>
+                  )}
                   <p>
                     {p.connector
                       ? providerName(p.connector.provider) +
@@ -2035,7 +2078,7 @@ export function Projects({
               )}
               {view === "Settings" && p.parent_id && (
                 <p>
-                  This service inherits viewer access from its parent project.
+                  This service inherits project access from its parent project.
                   Manage sharing or leave from the parent settings.
                 </p>
               )}
@@ -2077,14 +2120,22 @@ export function Projects({
                   </p>
                   {history && (
                     <Retention
-                      key={p.id + "-" + p.retention}
+                      key={p.id + "-" + p.retention + "-" + p.retention_days}
                       project={p}
                       disabled={busy || !canWrite}
-                      save={(count) =>
+                      save={(count, days) =>
                         run(async () => {
                           const updated = await api<Project>(
                             "projects/" + p.id + "/retention",
-                            { readings: count, confirm: count < p.retention },
+                            {
+                              readings: count,
+                              days,
+                              confirm:
+                                count < p.retention ||
+                                (days > 0 &&
+                                  (!p.retention_days ||
+                                    days < p.retention_days)),
+                            },
                           );
                           setSpace((s) => ({
                             ...s,

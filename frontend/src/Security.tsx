@@ -4,6 +4,12 @@ import { api, stamp } from "./data";
 import type { Project } from "./guides";
 type SecuritySummary = {
   other_sessions: number[];
+  devices: {
+    id: string | null;
+    label: string;
+    started: number | null;
+    expires: number;
+  }[];
   failures_day: number;
   failures_10m: number;
   latest_failure: number | null;
@@ -41,6 +47,20 @@ export function Security({
       current = false;
     };
   }, [refreshAt, version]);
+  async function signOut(id: string) {
+    wait(true);
+    fail("");
+    tell("");
+    try {
+      await api("security/devices/" + id + "/revoke", {});
+      tell("Device signed out.");
+      reload((v) => v + 1);
+    } catch (e) {
+      fail((e as Error).message);
+    } finally {
+      wait(false);
+    }
+  }
   async function revoke() {
     wait(true);
     ask(false);
@@ -102,6 +122,28 @@ export function Security({
                 ? stamp(summary.latest_failure)
                 : "None in the last 24 hours"}
             </p>
+            {summary.devices?.map((device, i) => (
+              <div className="access-row" key={device.id || i}>
+                <span>
+                  {device.label}
+                  <small style={{ display: "block" }}>
+                    {device.started
+                      ? "Signed in " + stamp(device.started) + " · "
+                      : ""}
+                    Expires {stamp(device.expires)}
+                  </small>
+                </span>
+                {device.id && (
+                  <button
+                    className="outline"
+                    disabled={busy}
+                    onClick={() => void signOut(device.id!)}
+                  >
+                    Sign out device
+                  </button>
+                )}
+              </div>
+            ))}
             {!!summary.other_sessions.length && (
               <>
                 <p>

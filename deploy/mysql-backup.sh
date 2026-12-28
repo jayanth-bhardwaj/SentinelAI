@@ -39,6 +39,14 @@ case "$operation" in
     dest="$path/$database-$(date -u +%Y%m%dT%H%M%SZ)-${work##*.}"
     mv -T -- "$work" "$dest"
     trap - EXIT
+    # Publish only a completion timestamp, after verification and atomic promotion.
+    if [[ -n ${SENTINEL_BACKUP_STATUS:-} ]]; then
+      [[ $SENTINEL_BACKUP_STATUS == /* ]] || { echo 'Use an absolute backup status path.' >&2; exit 2; }
+      marker=$(mktemp "${SENTINEL_BACKUP_STATUS}.XXXXXXXX")
+      date -u +%s > "$marker"
+      chmod 0644 "$marker"
+      mv -fT -- "$marker" "$SENTINEL_BACKUP_STATUS"
+    fi
     echo "$dest/data.sql.gz"
     ;;
   verify) verify "$path" ;;

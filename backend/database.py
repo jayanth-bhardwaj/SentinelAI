@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 from typing import ClassVar
 
@@ -19,15 +18,17 @@ from sqlalchemy import (
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
+from .private_settings import required, secret
+
 ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env")
 
 
 def connect():
-    url = os.getenv("DATABASE_URL") or URL.create(
+    url = secret("DATABASE_URL") or URL.create(
         "mysql+pymysql",
         username="sentinel",
-        password=os.environ["MYSQL_PASSWORD"],
+        password=required("MYSQL_PASSWORD"),
         host="127.0.0.1",
         port=3307,
         database="sentinel",
@@ -56,12 +57,21 @@ class User(Base):
     demo: Mapped[bool] = mapped_column(default=False)
     suspended: Mapped[bool] = mapped_column(default=False, server_default="0")
 
+    organization: Mapped[dict | None] = mapped_column(JSON)
+    project_limit: Mapped[int | None]
+    ingest_limit: Mapped[int | None]
+
 
 class Login(Base):
+    __table_args__ = (Index("ix_session_user_expiry", "user_id", "expires"),)
     __tablename__ = "user_sessions"
     digest: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     expires: Mapped[int] = mapped_column(BigInteger, index=True)
+
+    device_id: Mapped[str | None] = mapped_column(String(32))
+    device: Mapped[str | None] = mapped_column(String(64))
+    started: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class Run(Base):
@@ -77,6 +87,7 @@ class Run(Base):
 
 
 class Audit(Base):
+    __table_args__ = (Index("ix_audit_account_time", "user_id", "at"),)
     __tablename__ = "audit_logs"
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
@@ -110,6 +121,10 @@ class Project(Base):
     website: Mapped[str | None] = mapped_column(String(512))
     next_check: Mapped[int | None] = mapped_column(BigInteger, index=True)
     retention: Mapped[int] = mapped_column(default=10000, server_default="10000")
+    retention_days: Mapped[int | None]
+    purge_at: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    bucket: Mapped[int | None] = mapped_column(BigInteger)
+    used: Mapped[int | None]
     alert_rules: Mapped[dict | None] = mapped_column(JSON)
     alert_state: Mapped[dict | None] = mapped_column(JSON)
     connector: Mapped[dict | None] = mapped_column(JSON)
@@ -221,6 +236,7 @@ class ProjectAccess(Base):
     )
     invited: Mapped[int] = mapped_column(BigInteger)
     accepted: Mapped[int | None] = mapped_column(BigInteger)
+    team: Mapped[str | None] = mapped_column(String(32))
 
 
 class ReportSchedule(Base):

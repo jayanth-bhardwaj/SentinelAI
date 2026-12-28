@@ -272,10 +272,11 @@ async def supervise(name, start, *args):
 async def run_workers():
     from . import delivery, reports
     from .learning import trainer
-    from .maintenance import cleanup
+    from .maintenance import cleanup, retention
 
     tasks = [asyncio.create_task(supervise("website", worker)) for _ in range(3)]
     tasks.append(asyncio.create_task(supervise("trainer", trainer, engine)))
+    tasks.append(asyncio.create_task(supervise("retention", retention, engine)))
     tasks.append(asyncio.create_task(supervise("cleanup", cleanup, engine)))
     tasks.append(asyncio.create_task(supervise("reports", reports.worker, engine)))
     tasks.append(asyncio.create_task(supervise("delivery.run", delivery.run, engine)))

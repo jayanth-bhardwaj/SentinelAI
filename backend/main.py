@@ -27,6 +27,7 @@ from . import (
     copilot,
     dashboard,
     github,
+    governance,
     learning,
     maintenance,
     operations,
@@ -193,6 +194,9 @@ def issue(request, response, db, user, action):
             digest=sha256((("tab:" if use_tab else "") + token).encode()).hexdigest(),
             user_id=user.id,
             expires=now() + TTL,
+            started=now(),
+            device_id=token_urlsafe(18),
+            device=governance.device_name(request.headers.get("user-agent", "")),
         )
     )
     audit(db, user, action)
@@ -380,7 +384,7 @@ def security(request: Request, user: Actor, db: DB):
     )
     others = list(
         db.scalars(
-            select(Login.expires)
+            select(Login)
             .where(
                 Login.user_id == user.id,
                 Login.expires > at,
@@ -390,7 +394,16 @@ def security(request: Request, user: Actor, db: DB):
         )
     )
     return {
-        "other_sessions": others,
+        "other_sessions": [session.expires for session in others],
+        "devices": [
+            {
+                "id": session.device_id,
+                "label": session.device or "Older session",
+                "started": session.started,
+                "expires": session.expires,
+            }
+            for session in others
+        ],
         "failures_day": len(failures),
         "failures_10m": sum(t >= at - 600 for t in failures),
         "latest_failure": failures[0] if failures else None,
@@ -405,6 +418,7 @@ def security(request: Request, user: Actor, db: DB):
                         "Signed in",
                         "Signed out",
                         "Revoked other sessions",
+                        "Revoked device session",
                     ]
                 ),
             )
@@ -412,6 +426,37 @@ def security(request: Request, user: Actor, db: DB):
             .limit(30)
         ).all(),
     }
+
+
+@app.post("/api/security/devices/{device_id}/revoke")
+def revoke_device(device_id: str, request: Request, user: Actor, db: DB):
+    return governance.revoke(db, user, digest(request), device_id)
+
+
+@app.get("/api/organization")
+def organization(user: Actor, db: DB):
+    return governance.directory(db, user)
+
+
+@app.post("/api/organization")
+def edit_organization(body: governance.TeamChange, user: Actor, db: DB):
+    return governance.change(db, user, body)
+
+
+@app.get("/api/admin/health")
+def platform_health(user: Actor, db: DB):
+    return governance.health(db, user)
+
+
+@app.get("/api/jobs")
+def job_summary(user: Actor, db: DB):
+    return governance.jobs(db, user)
+
+
+@app.post("/api/projects/{pid}/retry")
+def retry_failed(pid: int, body: governance.Retry, user: Actor, db: DB):
+    limit_attempts(("retry", user.id))
+    return governance.retry(db, user, pid, body)
 
 
 @app.post("/api/security/revoke")
@@ -601,7 +646,7 @@ def configure_rules(pid: int, body: alerts.Rules, user: Actor, db: DB):
 
 @app.post("/api/projects/{pid}/incidents/{iid}")
 def update_incident(pid: int, iid: int, body: alerts.Action, user: Actor, db: DB):
-    return alerts.update(db, projects.owned(db, user, pid, True), iid, body)
+    return governance.incident_action(db, user, pid, iid, body)
 
 
 @app.post("/api/projects/{pid}/monitor")

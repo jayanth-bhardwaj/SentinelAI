@@ -71,7 +71,7 @@ export type Incident = Alert & {
     latest: Sample;
     recovery?: Sample;
   };
-  notes: { at: number; text: string }[];
+  notes: { at: number; text: string; by?: string }[];
 };
 const title = (i: Alert) => ({ ...labels, ...extras })[i.signal] || i.signal;
 const source = (i: Alert) => providerName(i.origin);
@@ -403,7 +403,10 @@ function Details({
     ...(latest.reading === first.reading
       ? []
       : [{ at: latest.at, text: "Latest breach · " + sample(latest) }]),
-    ...i.notes.map((n) => ({ ...n, text: "Owner note · " + n.text })),
+    ...i.notes.map((n) => ({
+      ...n,
+      text: (n.by || "Owner") + " note · " + n.text,
+    })),
     ...(i.evidence.healthy
       ? [
           {
@@ -452,15 +455,16 @@ function Details({
               Mark read
             </button>
           )}
-          {canWrite && i.status === "Open" && (
-            <button
-              className="primary"
-              disabled={busy}
-              onClick={() => action("acknowledge")}
-            >
-              Acknowledge
-            </button>
-          )}
+          {(canWrite || project.permission === "responder") &&
+            i.status === "Open" && (
+              <button
+                className="primary"
+                disabled={busy}
+                onClick={() => action("acknowledge")}
+              >
+                Acknowledge
+              </button>
+            )}
         </div>
       </div>
       {active(i) && (
@@ -478,7 +482,9 @@ function Details({
           </li>
         ))}
       </ol>
-      {canWrite && (
+      {(canWrite ||
+        project.permission === "responder" ||
+        project.permission === "contributor") && (
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -502,7 +508,8 @@ function Details({
             </p>
           )}
           <div className="incident-tools">
-            {active(i) &&
+            {canWrite &&
+              active(i) &&
               !["security", "advisory", "monitor"].includes(i.origin) && (
                 <button
                   type="button"

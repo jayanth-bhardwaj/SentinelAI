@@ -7,6 +7,9 @@ Type=oneshot
 User=sentinel-backup
 Group=sentinel-backup
 UMask=0077
+StateDirectory=sentinel-backup-status
+StateDirectoryMode=0755
+Environment=SENTINEL_BACKUP_STATUS=/var/lib/sentinel-backup-status/verified
 Environment=SENTINEL_MYSQL_CONFIG=/etc/sentinel-backup.cnf
 ExecStart=/bin/bash /opt/sentinelai/deploy/mysql-backup.sh backup /var/backups/sentinelai sentinel
 NoNewPrivileges=yes

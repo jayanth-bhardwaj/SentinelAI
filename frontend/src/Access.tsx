@@ -9,6 +9,8 @@ type Account = {
   id: number;
   role: string;
   suspended: boolean;
+  project_limit: number;
+  ingest_limit: number;
 };
 type Directory = {
   users: Account[];
@@ -78,7 +80,8 @@ export function Sharing({ id }: { id: number }) {
         Invite a registered user by username. After they accept, they can view
         readings, incident notes, source details and analytics, and use Copilot.
         They can view all linked services, including future services. They
-        cannot make changes or access your ingest key.
+        cannot access your ingest key. To grant limited incident actions after
+        acceptance, open Security Center → Organization and teams.
       </p>
       {error && (
         <p role="alert">
@@ -117,7 +120,7 @@ export function Sharing({ id }: { id: number }) {
             {v.username}
             <small>
               {v.accepted
-                ? "Viewer"
+                ? "Accepted"
                 : v.expires * 1000 > Date.now()
                   ? "Pending · Expires " + stamp(v.expires)
                   : "Expired"}
@@ -155,19 +158,30 @@ export function Administration({ username }: { username: string }) {
     change("role");
     tell("");
   }
-  async function submit(e: FormEvent) {
+  async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!target) return;
     type("");
+    const form = new FormData(e.currentTarget);
     if (
       await save("admin/accounts/" + target.id, {
         action,
         password,
         ...(action === "role" ? { role } : {}),
+        ...(action === "quotas"
+          ? {
+              project_limit: Number(form.get("projects")),
+              ingest_limit: Number(form.get("events")),
+            }
+          : {}),
       })
     ) {
       select();
-      tell("Updated " + target.username + " and revoked their sessions.");
+      tell(
+        action === "quotas"
+          ? "Updated quotas for " + target.username + "."
+          : "Updated " + target.username + " and revoked their sessions.",
+      );
     }
   }
   return (
@@ -217,9 +231,11 @@ export function Administration({ username }: { username: string }) {
               {target?.id === u.id && (
                 <form onSubmit={submit}>
                   <p>
-                    Any change signs this user out everywhere. Suspension also
-                    blocks incoming project keys until reactivation. Existing
-                    website schedules and shared views continue.
+                    Role and session changes sign this user out everywhere.
+                    Quota changes preserve sessions and existing projects.
+                    Suspension also blocks incoming project keys until
+                    reactivation. Existing website schedules and shared views
+                    continue.
                   </p>
                   <label>
                     Account action
@@ -228,12 +244,43 @@ export function Administration({ username }: { username: string }) {
                       onChange={(e) => change(e.target.value)}
                     >
                       <option value="role">Change role</option>
+                      <option value="quotas">Change quotas</option>
                       <option value={u.suspended ? "reactivate" : "suspend"}>
                         {u.suspended ? "Reactivate" : "Suspend"}
                       </option>
                       <option value="revoke">Sign out everywhere</option>
                     </select>
                   </label>
+                  {action === "quotas" && (
+                    <>
+                      <label>
+                        Maximum services
+                        <input
+                          name="projects"
+                          type="number"
+                          min="1"
+                          max="50"
+                          required
+                          defaultValue={u.project_limit}
+                        />
+                      </label>
+                      <label>
+                        Events per service per minute · 0 for unlimited
+                        <input
+                          type="number"
+                          required
+                          min="0"
+                          max="1000000"
+                          name="events"
+                          defaultValue={u.ingest_limit}
+                        />
+                      </label>
+                      <p>
+                        Set a limit at least as large as the largest collector
+                        batch. Duplicate retries do not count.
+                      </p>
+                    </>
+                  )}
                   {action === "role" && (
                     <label>
                       New role
