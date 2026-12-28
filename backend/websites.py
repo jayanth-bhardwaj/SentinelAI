@@ -256,15 +256,28 @@ async def worker():
         await asyncio.sleep(0.1 if worked else 3)
 
 
+async def supervise(name, start, *args):
+    """Recover one failed loop without cancelling its siblings. Propagate shutdown."""
+    while True:
+        try:
+            await start(*args)
+            logger.error("Worker %s returned unexpectedly. Restarting.", name)
+        except Exception as exc:  # noqa: BLE001 - do not log targets or credentials
+            logger.error(
+                "Worker %s stopped (%s). Restarting.", name, type(exc).__name__
+            )
+        await asyncio.sleep(5)
+
+
 async def run_workers():
     from . import delivery
     from .learning import trainer
     from .maintenance import cleanup
 
-    tasks = [asyncio.create_task(worker()) for _ in range(3)]
-    tasks.append(asyncio.create_task(trainer(engine)))
-    tasks.append(asyncio.create_task(cleanup(engine)))
-    tasks.append(asyncio.create_task(delivery.run(engine)))
+    tasks = [asyncio.create_task(supervise("website", worker)) for _ in range(3)]
+    tasks.append(asyncio.create_task(supervise("trainer", trainer, engine)))
+    tasks.append(asyncio.create_task(supervise("cleanup", cleanup, engine)))
+    tasks.append(asyncio.create_task(supervise("delivery.run", delivery.run, engine)))
     try:
         await asyncio.gather(*tasks)
     finally:

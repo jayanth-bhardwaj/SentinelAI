@@ -74,10 +74,10 @@ async def guards(request: Request, call_next):
             limit = 16 * 1024
         else:
             limit = 4096
-        if (
-            int(request.headers.get("content-length", "0")) > limit
-            or "transfer-encoding" in request.headers
-        ):
+        length = request.headers.get("content-length", "0")
+        if not length.isascii() or not length.isdecimal() or len(length) > 12:
+            return JSONResponse({"detail": "Invalid content length"}, 400)
+        if int(length) > limit or "transfer-encoding" in request.headers:
             return JSONResponse({"detail": "Payload too large"}, 413)
     response = await call_next(request)
     if request.url.path.startswith("/api/") or request.url.path in {"/", "/index.html"}:

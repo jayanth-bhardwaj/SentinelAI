@@ -292,8 +292,14 @@ def save_readings(db, p, rows, origin):
     # lines in a file count, but re-importing the same batch is idempotent.
     at = int(time.time())
     pending = {}
-    content = fingerprint(
-        json.dumps([row.model_dump(exclude_none=True) for row in rows], sort_keys=True)
+    content = (
+        fingerprint(
+            json.dumps(
+                [row.model_dump(exclude_none=True) for row in rows], sort_keys=True
+            )
+        )
+        if origin == "file"
+        else ""
     )
     for i, row in enumerate(rows):
         if origin != "file":

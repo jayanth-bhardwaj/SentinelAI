@@ -11,7 +11,7 @@ from email.message import EmailMessage
 from http.client import HTTPSConnection
 from urllib.parse import urlsplit
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from .alerts import audit
@@ -165,10 +165,20 @@ def send_one(engine):
             job.due = None
             db.commit()
             return True
-        job.attempts += 1
-        job.status = "sending"
-        job.due = now + 90
-        jid, attempt, channel = job.id, job.attempts, job.channel
+        # SQLite ignores FOR UPDATE. Claim by version as well as by row lock.
+        jid, attempt, channel = job.id, job.attempts + 1, job.channel
+        claimed = db.execute(
+            update(Delivery)
+            .where(
+                Delivery.id == jid,
+                Delivery.due == job.due,
+                Delivery.attempts == job.attempts,
+                Delivery.status == job.status,
+            )
+            .values(attempts=attempt, status="sending", due=now + 90)
+        )
+        if claimed.rowcount != 1:
+            return False
         target = destinations(p.owner_id).get(channel)
         payload = {
             "delivery": jid,
@@ -186,6 +196,7 @@ def send_one(engine):
         transmit(channel, target, payload)
         status, due = "sent", None
     except Exception:  # noqa: BLE001 - external clients can include credentials in errors
+        log.warning("Delivery %d via %s failed on attempt %d", jid, channel, attempt)
         # External errors may contain secret webhook paths. Persist only a safe outcome.
         status, due = (
             ("failed", None)
