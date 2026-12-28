@@ -7,7 +7,7 @@ from .database import Incident, Observation
 from .delivery import notify
 
 
-def detect(db, row):
+def detect(db, row, policy):
     m = row.metrics
     if row.origin == "advisory":
         return (
@@ -17,6 +17,8 @@ def detect(db, row):
             [row],
         )
     event = m["event"]
+    minutes = policy.get("window", 5)
+    after = policy.get("login_after", 3)
     if event in ("privilege_change", "policy_violation"):
         return event, event == "policy_violation", event.replace("_", " "), [row]
     # Match only opaque actor aliases in this service. Exclude stale, future and unrelated events.
@@ -25,7 +27,7 @@ def detect(db, row):
         Observation.origin == "security",
         Observation.id < row.id,
         Observation.observed <= row.observed,
-        Observation.observed >= row.observed - 300,
+        Observation.observed >= row.observed - minutes * 60,
         Observation.received >= Observation.observed,
         Observation.received <= Observation.observed + 300,
         Observation.metrics["actor"].as_string() == m["actor"],
@@ -43,15 +45,15 @@ def detect(db, row):
     if event == "auth_success":
         successes = recent(event, 1)
         prev = successes[0] if successes else None
-        failures = recent("auth_failure", 3)
-        if len(failures) == 3 and (
+        failures = recent("auth_failure", after)
+        if len(failures) == after and (
             not prev
             or (prev.observed, prev.id) < (failures[-1].observed, failures[-1].id)
         ):
             return (
                 "login_after_failures",
                 True,
-                "Sign-in following three failures",
+                f"Sign-in following {after} failures",
                 [*reversed(failures), row],
             )
         if (
@@ -63,17 +65,21 @@ def detect(db, row):
             return (
                 "zone_change",
                 False,
-                "Sign-in zone changed within five minutes",
+                f"Sign-in zone changed within {minutes} minutes",
                 [prev, row],
             )
     else:
-        threshold = 5 if event == "auth_failure" else 3
+        threshold = (
+            policy.get("failures", 5)
+            if event == "auth_failure"
+            else policy.get("denials", 3)
+        )
         previous = recent(event, threshold - 1)
         if len(previous) == threshold - 1:
             return (
                 event,
                 event == "auth_failure",
-                f"{threshold} {event.replace('_', ' ')} events in five minutes",
+                f"{threshold} {event.replace('_', ' ')} events in {minutes} minutes",
                 [*reversed(previous), row],
             )
     return None
@@ -82,7 +88,7 @@ def detect(db, row):
 def evaluate(db, p, row):
     if not 0 <= row.received - row.observed <= 300:
         return
-    match = detect(db, row)
+    match = detect(db, row, p.response_policy or {})
     if not match:
         return
     signal, critical, label, rows = match

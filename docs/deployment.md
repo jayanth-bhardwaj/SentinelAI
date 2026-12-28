@@ -24,7 +24,7 @@ curl --fail http://127.0.0.1:8100/api/ready
 
 ## Health and recovery
 
-Use `/api/health` for basic API and database connectivity. Alert on sustained HTTP 503 responses from `/api/ready`. It also checks for website checks overdue by more than three minutes and enabled training jobs overdue by more than five minutes. An idle queue cannot reveal a stopped worker. Monitor the process separately. Keep ingest available during a worker backlog to avoid losing measurements.
+Use `/api/health` for basic API and database connectivity. Alert on sustained HTTP 503 responses from `/api/ready`. It also checks for website checks overdue by more than three minutes and enabled training jobs overdue by more than five minutes. Reporting deadlines, outstanding escalation steps and queued notification deliveries more than three minutes overdue also fail readiness. Each worker loop restarts independently after an unexpected failure. An idle queue cannot reveal a stopped worker. Monitor the process separately. Keep ingest available during a worker backlog to avoid losing measurements.
 
 MySQL pool checkout and PyMySQL connection setup each have a four-second timeout. These limits do not cap query execution. Database connection failures and pool exhaustion return HTTP 503 with a five-second retry hint. Retry ingestion with the original event IDs. For other writes, verify the saved state before repeating the action.
 
@@ -32,7 +32,7 @@ MySQL pool checkout and PyMySQL connection setup each have a four-second timeout
 
 - Confirm sign-in over HTTPS. Add an authorized test website and verify the time of the next two readings while its dashboard is closed. Check the worker log with `journalctl -u sentinel-worker.service`. The API health endpoint alone cannot establish worker health.
 - Import 40 or more dated numeric samples in a test project. Allow about 60–90 seconds on an idle server. Verify the saved version under **ML Analytics**. Restart the API and verify the same version remains available.
-- Run any [source collectors](monitoring.md) under their own supervisors. Use one resource per project, short-lived provider credentials where available and a protected ingest key. Confirm a live event arrives and that duplicates are skipped. The provider connector retries transient delivery failures in watch mode. A restart loses any pending report. Investigate persistent gaps and permanent delivery errors.
+- Run any [source collectors](monitoring.md) under their own supervisors. Use one resource per project, short-lived provider credentials where available and a protected ingest key. Confirm a live event arrives and that duplicates are skipped. The provider connector retries transient delivery failures in watch mode. For restart recovery configure the [private queue or multi-report buffer](operations.md#buffering-and-replay). Investigate persistent gaps and permanent delivery errors.
 - Monitor service restarts, database space, stale observations and overdue jobs independently. `SELECT COUNT(*) FROM projects WHERE next_check < UNIX_TIMESTAMP() - 180 OR (auto_train = 1 AND training_due < UNIX_TIMESTAMP() - 300)` counts projects with delayed work. Investigate sustained delays. Set up backup restores, external paging and access reviews before relying on the installation for operations.
 
 To return to embedded scheduling, stop and disable the worker service, remove the external setting and restart the API. Downgrading the model migration deletes model history. Keep the database backup available for rollback.

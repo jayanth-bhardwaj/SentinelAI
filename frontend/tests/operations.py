@@ -54,6 +54,13 @@ def exercise(browser):
     page.get_by_label("Silence limit", exact=False).fill("120")
     click("Save service controls")
     expect(page.get_by_text("Saved", exact=True)).to_be_visible()
+    page.get_by_text(
+        "On-call rotation, escalation and security thresholds", exact=True
+    ).click()
+    page.get_by_label("Responsible team").fill("Platform")
+    click("Add escalation step")
+    click("Save response policy")
+    expect(page.get_by_text("Policy version 1", exact=True)).to_be_visible()
     service = next(
         p for p in post("workspace", {})["projects"] if p.get("parent_id") == root["id"]
     )
@@ -99,6 +106,10 @@ def exercise(browser):
     click("App security")
     expect(page.get_by_role("button", name="Download report")).to_be_visible()
     page.locator(".ops-case .ops-row").first.click()
+    page.get_by_text("Incident timeline and report", exact=True).click()
+    with page.expect_download() as report:
+        click("Download incident report")
+    assert report.value.suggested_filename.endswith(".json")
     page.get_by_label("Group name").fill("Review")
     page.get_by_label("Resolution report").fill("Change request checked")
     page.get_by_label("Close with this resolution").check()

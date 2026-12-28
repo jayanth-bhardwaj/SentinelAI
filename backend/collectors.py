@@ -10,7 +10,7 @@ from pydantic import Field
 from sqlalchemy import func, select
 
 from . import operations, projects, telemetry
-from .database import Project
+from .database import Observation, Project
 
 
 class Bulk(projects.Payload):
@@ -61,7 +61,7 @@ class Measure(projects.Payload):
 def define(db, user, pid, body):
     p = projects.owned(db, user, pid, True)
     if p.connector or db.scalar(
-        select(func.count()).select_from(projects.Observation).filter_by(project_id=pid)
+        select(func.count()).select_from(Observation).filter_by(project_id=pid)
     ):
         raise HTTPException(409, "Define a custom metric on an empty, unbound service.")
     p.metric_name = body.name

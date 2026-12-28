@@ -107,7 +107,9 @@ def configure(db, user, pid, body):
         for i in db.scalars(
             select(Incident).filter_by(project_id=pid, ended=None, acknowledged=None)
         ):
-            if not (i.triage or {}).get("escalated"):
+            if not (i.triage or {}).get("escalated") and not (i.triage or {}).get(
+                "plan"
+            ):
                 i.escalate_at = (
                     i.opened + body.escalation * 60 if body.escalation else None
                 )
@@ -237,7 +239,7 @@ def summary(db, user, pid):
             "ended": i.ended,
             "status": i.outcome or ("Acknowledged" if i.acknowledged else "Open"),
             "severity": i.severity,
-            "triage": i.triage or {},
+            "triage": {k: v for k, v in (i.triage or {}).items() if k != "plan"},
             "reason": i.evidence.get("reason"),
             "advisory": i.evidence.get("advisory"),
             "subject": i.evidence.get("subject"),
@@ -384,6 +386,8 @@ class Triage(projects.Payload):
         None
     )
     close: bool = False
+    due: int | None = Field(default=None, ge=0, le=253402300799)
+    verification: str | None = Field(default=None, max_length=500)
 
 
 def triage(db, user, pid, iid, body):
@@ -416,9 +420,20 @@ def triage(db, user, pid, iid, body):
         raise HTTPException(
             422, "Record verification or document a deferral before closing."
         )
+    if (body.due or body.verification) and i.origin != "advisory":
+        raise HTTPException(422, "Remediation fields require an advisory.")
     old = i.triage or {}
     now = int(time.time())
     data = body.model_dump(exclude={"close"})
+    for k in ("due", "verification"):
+        if data[k] is None:
+            data.pop(k)
+    if (
+        i.ended
+        and i.origin == "advisory"
+        and any(k in data and data[k] != old.get(k) for k in ("due", "verification"))
+    ):
+        raise HTTPException(409, "Remediation fields are locked on closed cases.")
     changed = [k for k in data if old.get(k) != data[k]]
     activity = {
         "at": now,

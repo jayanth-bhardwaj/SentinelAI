@@ -195,6 +195,11 @@ def update(db, p, iid, body):
     at = int(time.time())
     if body.action in {"acknowledge", "dismiss"} and i.ended is not None:
         raise HTTPException(409, "This incident has already ended.")
+    if body.action == "dismiss" and i.origin in {"security", "advisory", "monitor"}:
+        raise HTTPException(
+            409,
+            "Resolve security cases in Operations. Restore reporting to close a silence incident.",
+        )
     if body.action == "acknowledge":
         if i.acknowledged is not None:
             raise HTTPException(409, "This incident is already acknowledged.")
@@ -255,7 +260,7 @@ def feed(db, user, pid=None):
             "unread": i.unread,
             "severity": i.severity,
             "hits": i.hits,
-            "triage": (i.triage or {})
+            "triage": {k: v for k, v in (i.triage or {}).items() if k != "plan"}
             if pid
             else {
                 k: v

@@ -382,12 +382,10 @@ function Details({
     unit(i.signal) +
     (s.reading ? " · Reading #" + s.reading : "");
   const events = [
-    ...(i.evidence.samples || [])
-      .slice(0, -1)
-      .map((s) => ({
-        at: s.at,
-        text: (special(i) ? "Evidence · " : "Threshold breach · ") + sample(s),
-      })),
+    ...(i.evidence.samples || []).slice(0, -1).map((s) => ({
+      at: s.at,
+      text: (special(i) ? "Evidence · " : "Threshold breach · ") + sample(s),
+    })),
     {
       at: i.opened,
       text: special(i)
@@ -504,16 +502,17 @@ function Details({
             </p>
           )}
           <div className="incident-tools">
-            {active(i) && (
-              <button
-                type="button"
-                className="link"
-                disabled={busy}
-                onClick={() => confirm(!dismissing)}
-              >
-                {dismissing ? "Cancel" : "Dismiss incident"}
-              </button>
-            )}
+            {active(i) &&
+              !["security", "advisory", "monitor"].includes(i.origin) && (
+                <button
+                  type="button"
+                  className="link"
+                  disabled={busy}
+                  onClick={() => confirm(!dismissing)}
+                >
+                  {dismissing ? "Cancel" : "Dismiss incident"}
+                </button>
+              )}
             <button className="outline" disabled={busy || !note.trim()}>
               {dismissing ? "Confirm dismissal" : "Add note"}
             </button>

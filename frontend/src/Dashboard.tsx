@@ -1,3 +1,4 @@
+import { SecurityQueue } from "./ResponsePolicy";
 import { CollectorHub, MetricName } from "./CollectorHub";
 import { useState } from "react";
 import {
@@ -11,7 +12,7 @@ import {
 } from "lucide-react";
 import type { Project } from "./guides";
 import { stamp } from "./data";
-import { useData } from "./Operations";
+import { useData } from "./useData";
 import "./dashboard.css";
 
 type Service = Project & {
@@ -310,6 +311,9 @@ export function Dashboard({ tick, open, refresh, writable }: Props) {
       </div>
       {data && (
         <>
+          {status === "Security" && (
+            <SecurityQueue tick={tick} services={rows} open={open} />
+          )}
           {!hub && (
             <>
               <div className="dash-stats">
@@ -407,7 +411,9 @@ export function Dashboard({ tick, open, refresh, writable }: Props) {
                 <button className="link" onClick={() => open(s, "Incidents")}>
                   {s.active} open · {s.critical} critical
                 </button>
-                <small>{s.security} security cases</small>
+                <small>
+                  {s.security} security {s.security === 1 ? "case" : "cases"}
+                </small>
               </div>
               {hub && !s.shared && writable && (
                 <div className="dash-links">

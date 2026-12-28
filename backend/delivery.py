@@ -44,10 +44,20 @@ def notify(db, p, i, event):
     cfg = p.ops or {}
     now = int(time.time())
     if event == "opened":
+        from .response import opened
+
         delay = cfg.get("escalation", 0)
         i.escalate_at = now + delay * 60 if delay else None
+        opened(db, p, i, now)
     elif i.ended:
         i.escalate_at = None
+    if (
+        (i.triage or {}).get("suppressed")
+        and event not in {"escalated", "upgraded"}
+        and i.severity == "Warning"
+        and not (i.triage or {}).get("escalated")
+    ):
+        return
     if muted(cfg, now):
         return
     if cfg.get("critical_only") and i.severity != "Critical" and event != "escalated":
@@ -306,11 +316,13 @@ def sweep(engine):
             if muted(p.ops or {}, now):
                 i.escalate_at = mute
                 continue
-            i.escalate_at = None
-            i.triage = {**(i.triage or {}), "priority": "P1", "escalated": now}
+            from .response import escalate
+
+            if not escalate(db, p, i, now):
+                continue
             i.unread = True
             notify(db, p, i, "escalated")
-            audit(db, p, f"Escalated incident #{i.id} to P1")
+
         db.commit()
         expired = list(
             db.scalars(

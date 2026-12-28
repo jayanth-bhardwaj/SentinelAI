@@ -31,6 +31,7 @@ from . import (
     maintenance,
     operations,
     projects,
+    response,
     telemetry,
     websites,
 )
@@ -692,6 +693,26 @@ def add_service(pid: int, body: operations.Service, user: Actor, db: DB):
     return projects.create(
         db, user, body.project, parent_id=pid, environment=body.environment
     )
+
+
+@app.get("/api/projects/{pid}/response-policy")
+def read_policy(pid: int, user: Actor, db: DB):
+    return response.describe(db, user, pid)
+
+
+@app.post("/api/projects/{pid}/response-policy")
+def configure_policy(pid: int, body: response.Policy, user: Actor, db: DB):
+    return response.configure(db, user, pid, body)
+
+
+@app.get("/api/projects/{pid}/incidents/{iid}/report")
+def incident_report(pid: int, iid: int, user: Actor, db: DB):
+    return response.report(db, user, pid, iid)
+
+
+@app.get("/api/dashboard/security")
+def security_queue(user: Actor, db: DB):
+    return response.security_queue(db, user)
 
 
 @app.get("/api/dashboard")

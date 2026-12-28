@@ -1,3 +1,5 @@
+import { useData } from "./useData";
+import { ResponsePolicy, Timeline } from "./ResponsePolicy";
 import { useEffect, useState, useRef, type ReactNode } from "react";
 import {
   Activity,
@@ -39,6 +41,10 @@ type Service = Project & {
   environment: string;
 };
 type Triage = {
+  team?: string;
+  due?: number;
+  verification?: string;
+  suppressed?: boolean;
   priority?: string;
   assignee?: string;
   group?: string;
@@ -152,32 +158,6 @@ const recommendations: Record<string, string> = {
   silence:
     "Check the collector process, destination and last receipt. A fresh delivery closes the gap.",
 };
-export function useData<T>(url: string, tick: number) {
-  const [state, set] = useState<{ url: string; data: T }>();
-  const [error, fail] = useState("");
-  useEffect(() => {
-    if (!url) return;
-    let alive = true;
-    api<T>(url)
-      .then((data) => {
-        if (alive) {
-          set({ url, data });
-          fail("");
-        }
-      })
-      .catch((e) => {
-        if (alive) {
-          fail(e.message);
-          if (e.status === 404 || e.status === 401 || e.status === 403)
-            set(undefined);
-        }
-      });
-    return () => {
-      alive = false;
-    };
-  }, [url, tick]);
-  return { data: state?.url === url ? state.data : undefined, error };
-}
 type Save = (path: string, body: unknown) => Promise<void>;
 function Block({
   title,
@@ -800,7 +780,11 @@ function Response({
     s.cases.filter(
       (v) =>
         v.id !== c.id &&
-        ((v.triage.group && v.triage.group === c.triage.group) ||
+        ((v.subject &&
+          v.subject === c.subject &&
+          v.origin === c.origin &&
+          (c.origin === "advisory" || Math.abs(v.opened - c.opened) <= 900)) ||
+          (v.triage.group && v.triage.group === c.triage.group) ||
           (Math.abs(v.opened - c.opened) <= 900 &&
             (service(v).dependencies.includes(c.service) ||
               service(c).dependencies.includes(v.service)))),
@@ -828,12 +812,12 @@ function Response({
             <details>
               <summary>Detections and evidence</summary>
               <p>
-                For a single actor in five minutes, five failed sign-ins or
-                three access denials trigger an alert. A sign-in after three
-                failures or a change in sign-in zone also opens a case.
-                Privilege changes, policy violations and reported package
-                advisories are reviewed individually. Use pseudonymous actor and
-                zone IDs.
+                By default, for one actor in five minutes, five failed sign-ins
+                or three access denials trigger an alert. A sign-in after three
+                failures or a change in sign-in zone also opens a case. Owners
+                can adjust thresholds under Controls. Privilege changes, policy
+                violations and reported package advisories are reviewed
+                individually. Use pseudonymous actor and zone IDs.
               </p>
             </details>
           </Block>
@@ -895,7 +879,8 @@ function Response({
                     #{i.id} · {label(i.signal)} · {pr.name}
                   </strong>
                   <small>
-                    {i.status} · {t.assignee || "Unassigned"}
+                    {i.status} · {t.team ? t.team + " · " : ""}
+                    {t.assignee || "Unassigned"}
                     {t.group ? " · " + t.group : ""}
                     {t.patch ? " · Patch " + t.patch : ""}
                   </small>
@@ -915,6 +900,17 @@ function Response({
                       Evidence and notes <ArrowRight size={14} />
                     </button>
                   </div>
+                  <Timeline id={i.id} pid={i.service} tick={s.now} />
+                  {t.suppressed && (
+                    <p>Repeat warning delivery suppressed by policy.</p>
+                  )}
+                  {t.due ? (
+                    <p>
+                      Remediation due {stamp(t.due)}{" "}
+                      {t.due < s.now && !i.ended ? " · Overdue" : ""}
+                    </p>
+                  ) : null}
+                  {t.verification && <p>Verification · {t.verification}</p>}
                   {i.reason && (
                     <p>
                       {i.reason}
@@ -932,9 +928,8 @@ function Response({
                   {recommendations[i.signal] && (
                     <p className="ops-advice">{recommendations[i.signal]}</p>
                   )}
-                  {t.escalated ? (
-                    <p>Escalated {stamp(t.escalated)}</p>
-                  ) : i.escalate_at ? (
+                  {t.escalated ? <p>Escalated {stamp(t.escalated)}</p> : null}
+                  {i.escalate_at ? (
                     <p>Escalation due {stamp(i.escalate_at)}</p>
                   ) : null}
                   {links.length > 0 && (
@@ -960,6 +955,15 @@ function Response({
                       onSubmit={(e) => {
                         e.preventDefault();
                         const f = new FormData(e.currentTarget);
+                        if (f.has("due"))
+                          f.set(
+                            "due",
+                            String(
+                              f.get("due")
+                                ? Date.parse(String(f.get("due")) + "Z") / 1000
+                                : 0,
+                            ),
+                          );
                         const close = f.has("close");
                         f.delete("close");
                         void submit(
@@ -970,6 +974,9 @@ function Response({
                             "/triage",
                           {
                             ...Object.fromEntries(f),
+                            ...(f.has("due")
+                              ? { due: Number(f.get("due")) }
+                              : {}),
                             ...(i.advisory && i.ended
                               ? { patch: t.patch }
                               : {}),
@@ -1028,6 +1035,32 @@ function Response({
                           </label>
                         )}
                       </div>
+                      {i.advisory && !i.ended && (
+                        <>
+                          <label>
+                            Remediation due (UTC)
+                            <input
+                              type="datetime-local"
+                              name="due"
+                              defaultValue={
+                                t.due
+                                  ? new Date(t.due * 1000)
+                                      .toISOString()
+                                      .slice(0, 16)
+                                  : ""
+                              }
+                            />
+                          </label>
+                          <label>
+                            Verification evidence or deferral reason
+                            <textarea
+                              name="verification"
+                              maxLength={500}
+                              defaultValue={t.verification}
+                            />
+                          </label>
+                        </>
+                      )}
                       <label>
                         Cause and investigation
                         <textarea
@@ -1494,6 +1527,9 @@ export function Operations({
               p={p}
               save={(url, body) => send(path + url, body)}
             />
+          )}
+          {screen === "Controls" && canWrite && (
+            <ResponsePolicy key={path} path={path} />
           )}
           {screen === "Performance" && (
             <Traffic path={path} s={s} p={p} tick={tick} />

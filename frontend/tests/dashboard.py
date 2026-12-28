@@ -1,6 +1,7 @@
 """Exercise monitoring screens against a disposable application."""
 
 import os
+import time
 from secrets import token_hex
 
 from playwright.sync_api import expect, sync_playwright
@@ -53,6 +54,32 @@ def exercise(browser):
     expect(page.locator(".dash-row")).to_have_count(3)
     page.get_by_label("Environment filter").select_option(label="staging")
     expect(page.locator(".dash-row")).to_have_count(1)
+    page.get_by_label("Environment filter").select_option("")
+    pid = r.json()["id"]
+    key = page.context.request.post(
+        url + f"/api/projects/{pid}/key", data={}, headers={"X-Sentinel": "1"}
+    ).json()["key"]
+    assert page.context.request.post(
+        url + "/api/ingest",
+        headers={"Authorization": "Bearer " + key},
+        data={
+            "events": [
+                {
+                    "kind": "security",
+                    "event_id": "e1",
+                    "actor": "alias",
+                    "event": "privilege_change",
+                    "timestamp": int(time.time()),
+                }
+            ]
+        },
+    ).ok
+    page.get_by_title("Refresh", exact=True).click()
+    expect(page.get_by_text("1 security case", exact=True)).to_be_visible()
+    page.get_by_label("Health filter").select_option("Security")
+    expect(page.get_by_role("heading", name="Application security")).to_be_visible()
+    page.get_by_role("button", name="privilege change").click()
+    expect(page.get_by_text("Incident timeline and report", exact=True)).to_be_visible()
     assert not errors, errors
     page.close()
     print("Dashboard layout, navigation, and phone view passed.")

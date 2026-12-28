@@ -1017,7 +1017,9 @@ export function Projects({
   leave: (expired?: boolean) => void;
   brand: ReactNode;
 }) {
-  const [space, setSpace] = useState(initial),
+  const [space, setSpace] = useState<Workspace & { revision?: number }>(
+      initial,
+    ),
     [current, select] = useState<Project>(),
     [history, read] = useState<History>(),
     [view, change] = useState<View>("Overview");
@@ -1125,7 +1127,7 @@ export function Projects({
           leave(true);
           return;
         }
-        setSpace(next);
+        setSpace({ ...next, revision: id });
       }
       retryAt.current = 0;
       delay.current = 10000;
@@ -1526,7 +1528,7 @@ export function Projects({
             </>
           ) : view === "Dashboard" ? (
             <Dashboard
-              tick={space.at}
+              tick={space.revision ?? 0}
               open={go}
               refresh={refresh}
               writable={canWrite}
