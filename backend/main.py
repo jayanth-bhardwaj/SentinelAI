@@ -23,6 +23,7 @@ from . import (
     access,
     alerts,
     analytics,
+    collectors,
     copilot,
     dashboard,
     github,
@@ -36,6 +37,7 @@ from . import (
 from .database import ROOT, Audit, Login, Run, User, sessions
 from .simulator import Scenario, sample, snapshot
 
+OTLP_PATHS = {"/v1/" + k for k in collectors.FORMATS}
 app = FastAPI(title="SentinelAI", version="0.1.0", lifespan=websites.lifespan)
 DB = Annotated[Session, Depends(sessions)]
 DEMO_ENABLED = os.getenv("SENTINEL_DEMO", "false").lower() == "true"
@@ -61,6 +63,7 @@ async def guards(request: Request, call_next):
         if (
             request.headers.get("X-Sentinel") != "1"
             and request.url.path != "/api/ingest"
+            and request.url.path not in OTLP_PATHS
         ) or request.headers.get("sec-fetch-site") == "cross-site":
             return JSONResponse({"detail": "Request origin rejected"}, 403)
         path = request.url.path
@@ -69,7 +72,7 @@ async def guards(request: Request, call_next):
         ):
             # Both file import routes accept up to 1,000 normalized records.
             limit = 2 * 1024 * 1024
-        elif path.startswith("/api/projects"):
+        elif path.startswith("/api/projects") or path in OTLP_PATHS:
             limit = 256 * 1024
         elif path == "/api/ingest":
             limit = 16 * 1024
@@ -647,7 +650,39 @@ def remove_project(pid: int, user: Actor, db: DB):
 def ingest_event(
     body: projects.Event | projects.Report | telemetry.Packet, request: Request, db: DB
 ):
-    return projects.ingest(db, request.headers.get("authorization", ""), body)
+    return projects.ingest(
+        db,
+        request.headers.get("authorization", ""),
+        body,
+        request.headers.get("x-sentinel-collector", ""),
+    )
+
+
+@app.post("/v1/{signal}")
+def otlp(signal: collectors.Signal, body: dict, request: Request, db: DB):
+    if (
+        request.headers.get("content-type", "").split(";")[0].lower()
+        != "application/json"
+    ):
+        raise HTTPException(415, "Use OTLP/HTTP JSON.")
+    return collectors.receive(
+        db, request.headers.get("authorization", ""), signal, body
+    )
+
+
+@app.post("/api/projects/{pid}/bulk-services")
+def bulk_services(pid: int, body: collectors.Bulk, user: Actor, db: DB):
+    return collectors.onboard(db, user, pid, body)
+
+
+@app.post("/api/projects/{pid}/metric")
+def metric_definition(pid: int, body: collectors.Measure, user: Actor, db: DB):
+    return collectors.define(db, user, pid, body)
+
+
+@app.post("/api/projects/{pid}/validate-connector")
+def validate_connector(pid: int, body: projects.Report, user: Actor, db: DB):
+    return collectors.validate(db, user, pid, body)
 
 
 @app.post("/api/projects/{pid}/services", status_code=201)

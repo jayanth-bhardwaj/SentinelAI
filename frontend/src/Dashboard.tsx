@@ -1,3 +1,4 @@
+import { CollectorHub, MetricName } from "./CollectorHub";
 import { useState } from "react";
 import {
   Maximize,
@@ -30,6 +31,7 @@ type Service = Project & {
     last?: number;
     accepted?: number;
     duplicates?: number;
+    rejected?: number;
   } | null;
 };
 type Report = { services: Service[]; minutes: number; at: number };
@@ -134,6 +136,7 @@ function Chart({
   );
 }
 export function Dashboard({ tick, open, refresh, writable }: Props) {
+  const [hub, manage] = useState(false);
   const [minutes, period] = useState(60),
     [query, search] = useState(""),
     [env, environment] = useState(""),
@@ -239,6 +242,20 @@ export function Dashboard({ tick, open, refresh, writable }: Props) {
         </div>
       )}
       {error && <p role="alert">Refresh failed. {error}</p>}
+      {writable && (
+        <div className="ops-nav">
+          <button
+            className={!hub ? "active" : ""}
+            onClick={() => manage(false)}
+          >
+            Overview
+          </button>
+          <button className={hub ? "active" : ""} onClick={() => manage(true)}>
+            Connectors
+          </button>
+        </div>
+      )}
+      {hub && writable && <CollectorHub services={all} refresh={refresh} />}
       <div className="dash-filters">
         <div>
           <Search size={16} />
@@ -293,46 +310,50 @@ export function Dashboard({ tick, open, refresh, writable }: Props) {
       </div>
       {data && (
         <>
-          <div className="dash-stats">
-            {[
-              ["Services", rows.length],
-              [
-                "Reporting",
-                rows.filter((s) => s.health === "Reporting").length,
-              ],
-              [
-                "Disconnected",
-                rows.filter((s) => s.health === "Disconnected").length,
-              ],
-              ["Open incidents", sum(rows.map((s) => s.active))],
-              ["Security cases", sum(rows.map((s) => s.security))],
-            ].map(([n, v]) => (
-              <div key={n}>
-                <small>{n}</small>
-                <b>{v}</b>
+          {!hub && (
+            <>
+              <div className="dash-stats">
+                {[
+                  ["Services", rows.length],
+                  [
+                    "Reporting",
+                    rows.filter((s) => s.health === "Reporting").length,
+                  ],
+                  [
+                    "Disconnected",
+                    rows.filter((s) => s.health === "Disconnected").length,
+                  ],
+                  ["Open incidents", sum(rows.map((s) => s.active))],
+                  ["Security cases", sum(rows.map((s) => s.security))],
+                ].map(([n, v]) => (
+                  <div key={n}>
+                    <small>{n}</small>
+                    <b>{v}</b>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-          <div className="dash-charts">
-            {(["events", "requests", "signals"] as const).map(
-              (k, i) =>
-                enabled.includes(panels[i]) && (
-                  <Chart
-                    key={k}
-                    name={panels[i]}
-                    minutes={minutes}
-                    at={data.at}
-                    values={Array.from({ length: 24 }, (_, j) =>
-                      sum(rows.map((s) => s[k][j])),
-                    )}
-                  />
-                ),
-            )}
-          </div>
-          <p className="dash-legend">
-            Retained arrivals · Solid line shows the selected period, dashed
-            line shows the preceding period. Health and cases are current.
-          </p>
+              <div className="dash-charts">
+                {(["events", "requests", "signals"] as const).map(
+                  (k, i) =>
+                    enabled.includes(panels[i]) && (
+                      <Chart
+                        key={k}
+                        name={panels[i]}
+                        minutes={minutes}
+                        at={data.at}
+                        values={Array.from({ length: 24 }, (_, j) =>
+                          sum(rows.map((s) => s[k][j])),
+                        )}
+                      />
+                    ),
+                )}
+              </div>
+              <p className="dash-legend">
+                Retained arrivals · Solid line shows the selected period, dashed
+                line shows the preceding period. Health and cases are current.
+              </p>
+            </>
+          )}
           <div className="ops-between">
             <h2>Infrastructure</h2>
             <button
@@ -388,6 +409,31 @@ export function Dashboard({ tick, open, refresh, writable }: Props) {
                 </button>
                 <small>{s.security} security cases</small>
               </div>
+              {hub && !s.shared && writable && (
+                <div className="dash-links">
+                  <button
+                    className="outline"
+                    onClick={() => open(s, "Connect")}
+                  >
+                    Connect
+                  </button>
+                  {s.connector?.provider || (s.website ? "HTTPS" : "Custom")} ·
+                  Key {s.key_active ? "active" : "inactive"} · {s.metric_name}
+                  {s.collector?.last ? (
+                    <span>
+                      {s.collector.version} · Last push{" "}
+                      {stamp(s.collector.last)} · {s.collector.accepted} saved ·{" "}
+                      {s.collector.duplicates} duplicates ·{" "}
+                      {s.collector.rejected} OTLP rejects
+                    </span>
+                  ) : (
+                    <span>No collector deliveries recorded</span>
+                  )}
+                  {!s.last && !s.connector && (
+                    <MetricName project={s} refresh={refresh} />
+                  )}
+                </div>
+              )}
               {enabled.includes("Dependencies") &&
                 s.dependencies.length > 0 && (
                   <div className="dash-links">

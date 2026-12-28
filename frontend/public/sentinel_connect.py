@@ -363,7 +363,11 @@ def push(report, continuous=False):
     req = Request(
         endpoint,
         data=json.dumps(report, allow_nan=False).encode(),
-        headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + key,
+            "X-Sentinel-Collector": "connector/2.0",
+        },
     )
     client = build_opener(NoRedirect)
     # Keep one immutable payload. A lost response may follow a committed write.
@@ -407,6 +411,8 @@ def push(report, continuous=False):
             raise SystemExit(
                 "Unexpected ingest response. Verify the SentinelAI address."
             ) from None
+        if continuous == "buffer":
+            raise ConnectionError("Delivery deferred")
         if not continuous and attempt >= 3:
             raise SystemExit(
                 "Delivery failed after three attempts. Check connectivity and retry."
@@ -439,8 +445,13 @@ def main():
         "--outbox",
         help="Private SQLite file for restart recovery with --push. Requires sentinel_outbox.py.",
     )
+    parser.add_argument(
+        "--buffer", help="Private SQLite file for up to 1,000 offline reports"
+    )
     args = parser.parse_args()
-    if args.outbox and not args.push:
+    if args.outbox and args.buffer:
+        parser.error("Choose either --outbox or --buffer.")
+    if (args.outbox or args.buffer) and not args.push:
         parser.error("--outbox requires --push")
     if args.watch and not args.push:
         parser.error("--watch requires --push")
@@ -448,21 +459,30 @@ def main():
     target = args.target.lower() if provider == "github" else args.target
 
     def deliver(report):
-        push(report, continuous=args.watch)
+        push(report, continuous="buffer" if args.buffer else args.watch)
 
     box = None
-    if args.outbox:
+    if args.outbox or args.buffer:
         try:
             from sentinel_outbox import Outbox
         except ImportError:
             parser.error(
                 "Save sentinel_outbox.py next to this script before using --outbox."
             )
-        box = Outbox(args.outbox, [provider, target])
+        if args.buffer:
+            if __package__:
+                from .sentinel_outbox import Buffer
+            else:
+                from sentinel_outbox import Buffer
+        box = (Buffer if args.buffer else Outbox)(
+            args.outbox or args.buffer, [provider, target]
+        )
         if box.resume(deliver) and not args.watch:
             return
     while True:
         try:
+            if args.buffer:
+                box.resume(deliver)
             if provider in {"mysql", "pgsql"}:
                 samples = database(target, provider)
             elif provider == "rds":
@@ -518,6 +538,8 @@ def main():
         else:
             print("No readings available yet.", flush=True)
         if not args.watch:
+            if args.buffer:
+                box.finish()
             return
         time.sleep(300 if provider in {"aws", "rds", "azure"} else 60)
 

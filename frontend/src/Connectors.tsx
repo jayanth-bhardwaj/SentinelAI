@@ -231,6 +231,63 @@ function safeReport(text: string, source: Connector): Summary {
   return { provider, target, records };
 }
 
+function ValidateSample({ source, pid }: { source: Connector; pid: number }) {
+  const [feedback, show] = useState("");
+  return (
+    <details>
+      <summary>Check a local report before saving</summary>
+      <p>
+        Run the downloaded{" "}
+        <a href="/sentinel_connect.py" download>
+          connector
+        </a>{" "}
+        on the collector host. This checks the sample format, resource and
+        freshness without saving it. Live access stays on the host.
+      </p>
+      <code>
+        python sentinel_connect.py {source.provider} {source.target}
+      </code>
+      <label>
+        Validate JSON report
+        <input
+          type="file"
+          accept=".json"
+          onChange={async (e) => {
+            const file = e.target.files?.[0];
+            if (!file) return;
+            try {
+              if (file.size > 32768)
+                throw Error("Choose a report under 32 KB.");
+              const report = safeReport(await file.text(), source);
+              const r = await api<{
+                samples: number;
+                fresh: boolean;
+                failure: boolean;
+              }>("projects/" + pid + "/validate-connector", report);
+              show(
+                r.samples +
+                  " samples · " +
+                  (r.fresh
+                    ? "Recent"
+                    : "Older than 15 minutes or future dated") +
+                  " · " +
+                  (r.failure ? "Includes a failure" : "No failure reported"),
+              );
+            } catch (e) {
+              show(
+                e instanceof SyntaxError
+                  ? "Check the JSON report."
+                  : (e as Error).message,
+              );
+            }
+          }}
+        />
+      </label>
+      <p role="status">{feedback}</p>
+    </details>
+  );
+}
+
 export function Connection({
   project: p,
   save,
@@ -259,6 +316,13 @@ export function Connection({
       >
         <h2>Connect a data source</h2>
         <ConnectorFields kind={p.kind} source={choice} edit={choose} />
+        {choice && valid(choice) && (
+          <ValidateSample
+            key={choice.provider + choice.target}
+            source={choice}
+            pid={p.id}
+          />
+        )}
         {choice && (
           <button className="primary" disabled={disabled || !valid(choice)}>
             Save data source

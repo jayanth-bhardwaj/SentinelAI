@@ -451,6 +451,13 @@ def create(db, user, body, *, parent_id=None, environment="production"):
         >= 50
     ):
         raise HTTPException(409, "This workspace already has 50 projects and services.")
+    result = insert_project(db, user, body, parent_id, environment, verified)
+    db.commit()
+    return result
+
+
+def insert_project(db, user, body, parent_id, environment, verified=None):
+    """Caller holds the owner lock and has checked quota and ownership."""
     p = Project(
         owner_id=user.id,
         parent_id=parent_id,
@@ -474,7 +481,6 @@ def create(db, user, body, *, parent_id=None, environment="production"):
         connect(db, p, verified)
     if body.records:
         save_readings(db, p, body.records, "file")
-    db.commit()
     return describe(p)
 
 
@@ -524,7 +530,7 @@ def change_key(db, user, pid, enable):
     return {"key": token}
 
 
-def ingest(db, authorization, event):
+def authenticate_source(db, authorization):
     scheme, _, token = authorization.partition(" ")
     if scheme.lower() != "bearer" or not token.startswith("sai_"):
         raise HTTPException(401, "A project ingest key is required.")
@@ -536,16 +542,32 @@ def ingest(db, authorization, event):
     )
     if not p:
         raise HTTPException(401, "Invalid project ingest key.")
+    return p
+
+
+def record_delivery(p, result, version, rejected=0):
+    stats = p.collector or {}
+    p.collector = {
+        "version": version
+        if re.fullmatch(r"(?:agent|connector|otlp)/[0-9.]{1,15}", version)
+        else "custom",
+        "last": int(time.time()),
+        "accepted": stats.get("accepted", 0) + result["accepted"],
+        "duplicates": stats.get("duplicates", 0) + result["duplicates"],
+        "rejected": stats.get("rejected", 0) + rejected,
+    }
+
+
+def ingest(db, authorization, event, version=""):
     from . import telemetry
 
+    p = authenticate_source(db, authorization)
     if isinstance(event, telemetry.Packet):
         result = telemetry.store(db, p, event)
-        db.commit()
-        return result
-    result = (
-        report(db, p, event, True)
-        if isinstance(event, Report)
-        else save_readings(db, p, [event], "api")
-    )
+    elif isinstance(event, Report):
+        result = report(db, p, event, True)
+    else:
+        result = save_readings(db, p, [event], "api")
+    record_delivery(p, result, version)
     db.commit()
     return result

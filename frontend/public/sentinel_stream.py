@@ -105,9 +105,7 @@ def gcp(target, at):
     if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]:[0-9]{1,25}", target):
         raise ValueError
     project, instance = target.split(":")
-    iso = lambda t: (
-        datetime.fromtimestamp(t, UTC).isoformat().replace("+00:00", "Z")
-    )
+    iso = lambda t: datetime.fromtimestamp(t, UTC).isoformat().replace("+00:00", "Z")
     params = {
         "filter": f'metric.type="compute.googleapis.com/instance/cpu/utilization" AND resource.labels.instance_id="{instance}"',
         "interval.endTime": iso(at),
@@ -266,7 +264,12 @@ def main():
     parser.add_argument(
         "--outbox", help="Optional private SQLite file for delivery recovery"
     )
+    parser.add_argument(
+        "--buffer", help="Private SQLite file for up to 1,000 offline reports"
+    )
     args = parser.parse_args()
+    if args.outbox and args.buffer:
+        parser.error("Choose either --outbox or --buffer.")
     stdin = args.source in {"otlp", "jsonl", "osv"}
     if (
         args.interval < 10
@@ -279,14 +282,21 @@ def main():
     box = None
 
     def deliver(payload):
-        push(payload, continuous=args.watch)
+        push(payload, continuous="buffer" if args.buffer else args.watch)
 
-    if args.outbox:
+    if args.outbox or args.buffer:
         if __package__:
             from .sentinel_outbox import Outbox
         else:
             from sentinel_outbox import Outbox
-        box = Outbox(args.outbox, [args.source, args.target])
+        if args.buffer:
+            if __package__:
+                from .sentinel_outbox import Buffer
+            else:
+                from sentinel_outbox import Buffer
+        box = (Buffer if args.buffer else Outbox)(
+            args.outbox or args.buffer, [args.source, args.target]
+        )
         if box.resume(deliver) and not stdin and not args.watch:
             return
 
@@ -309,15 +319,21 @@ def main():
                     otlp(data) if args.source == "otlp" else [structured(data)]
                 ):
                     send({"events": [event]})
+        if args.buffer:
+            box.finish()
         return
     while True:
         try:
+            if args.buffer:
+                box.resume(deliver)
             send(sample(args.source, args.target))
         except (ProviderTimeout, OSError):
             if not args.watch:
                 raise
             print("Source unavailable. Retrying on next interval.", file=sys.stderr)
         if not args.watch:
+            if args.buffer:
+                box.finish()
             return
         time.sleep(args.interval)
 

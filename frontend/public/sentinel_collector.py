@@ -88,7 +88,11 @@ def send(endpoint, key, data, continuous=False):
     req = Request(
         endpoint,
         data=body,
-        headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + key,
+            "X-Sentinel-Collector": "agent/2.0",
+        },
     )
     delay = 2
     attempt = 0
@@ -115,6 +119,8 @@ def send(endpoint, key, data, continuous=False):
                 "Unexpected ingest response. Verify the SentinelAI address."
             ) from None
         attempt += 1
+        if continuous == "buffer":
+            raise ConnectionError("Delivery deferred")
         if not continuous and attempt >= 3:
             raise SystemExit(
                 "Delivery failed after three attempts. Check the network and endpoint."
@@ -153,8 +159,13 @@ def main():
         "--outbox",
         help="Private SQLite file for restart recovery with --push. Requires sentinel_outbox.py.",
     )
+    parser.add_argument(
+        "--buffer", help="Private SQLite file for up to 1,000 offline reports"
+    )
     args = parser.parse_args()
-    if args.outbox and not args.push:
+    if args.outbox and args.buffer:
+        parser.error("Choose either --outbox or --buffer.")
+    if (args.outbox or args.buffer) and not args.push:
         parser.error("--outbox requires --push")
     if (
         args.interval < 10
@@ -199,11 +210,16 @@ def main():
             csv.writer(file).writerow(fields)
 
     def deliver(sample):
-        send(endpoint, key, sample, continuous=args.count == 0)
+        send(
+            endpoint,
+            key,
+            sample,
+            continuous="buffer" if args.buffer else args.count == 0,
+        )
 
     index = 0
     box = None
-    if args.outbox:
+    if args.outbox or args.buffer:
         try:
             from sentinel_outbox import Outbox
         except ImportError:
@@ -215,7 +231,14 @@ def main():
             if args.mode == "http"
             else [socket.gethostname(), os.path.abspath(args.volume)]
         )
-        box = Outbox(args.outbox, [args.mode, source])
+        if args.buffer:
+            if __package__:
+                from .sentinel_outbox import Buffer
+            else:
+                from sentinel_outbox import Buffer
+        box = (Buffer if args.buffer else Outbox)(
+            args.outbox or args.buffer, [args.mode, source]
+        )
         if box.resume(deliver):
             index = 1
             print("Recovered pending reading", flush=True)
@@ -234,9 +257,15 @@ def main():
             with output.open("a", encoding="utf-8", newline="") as file:
                 csv.DictWriter(file, fieldnames=fields).writerow(sample)
         index += 1
-        print("Sent" if args.push else "Recorded", index, flush=True)
+        print(
+            "Processed" if args.buffer else "Sent" if args.push else "Recorded",
+            index,
+            flush=True,
+        )
         if args.count == 0 or index < args.count:
             time.sleep(max(0, args.interval - (time.monotonic() - started)))
+    if args.buffer:
+        box.finish()
 
 
 if __name__ == "__main__":

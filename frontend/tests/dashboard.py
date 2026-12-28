@@ -42,6 +42,17 @@ def exercise(browser):
     click("Exit full screen")
     assert page.evaluate("document.documentElement.scrollWidth<=window.innerWidth")
     page.set_viewport_size({"width": 1400, "height": 960})
+    click("Connectors")
+    page.get_by_text("Bulk onboarding", exact=True).click()
+    page.get_by_label("Parent project").select_option(index=1)
+    page.get_by_label("Service definitions").fill(
+        "Billing,api,production\nCache,server,staging"
+    )
+    click("Preview services")
+    click("Create 2 services")
+    expect(page.locator(".dash-row")).to_have_count(3)
+    page.get_by_label("Environment filter").select_option(label="staging")
+    expect(page.locator(".dash-row")).to_have_count(1)
     assert not errors, errors
     page.close()
     print("Dashboard layout, navigation, and phone view passed.")
