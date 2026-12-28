@@ -17,6 +17,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from . import runtime
 from .database import Project, engine
 
 PERIOD = 60
@@ -275,6 +276,8 @@ async def run_workers():
     from .maintenance import cleanup, retention
 
     tasks = [asyncio.create_task(supervise("website", worker)) for _ in range(3)]
+    if runtime.PRODUCTION:
+        tasks.append(asyncio.create_task(supervise("heartbeat", runtime.heartbeat)))
     tasks.append(asyncio.create_task(supervise("trainer", trainer, engine)))
     tasks.append(asyncio.create_task(supervise("retention", retention, engine)))
     tasks.append(asyncio.create_task(supervise("cleanup", cleanup, engine)))
@@ -290,6 +293,7 @@ async def run_workers():
 
 @asynccontextmanager
 async def lifespan(app):
+    runtime.startup()
     if os.getenv("SENTINEL_WORKERS") == "external":
         yield
         return

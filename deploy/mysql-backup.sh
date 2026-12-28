@@ -15,7 +15,11 @@ client() {
   else
     local config=${SENTINEL_MYSQL_CONFIG:?supply a protected MySQL client file}
     [[ -f $config && $(stat -c %a "$config") =~ ^[46]00$ ]] || { echo 'Use a 0400 or 0600 client file.' >&2; exit 2; }
-    "$program" --defaults-file="$config" "$@"
+    local -a tls=()
+    if [[ ${SENTINEL_BACKUP_TLS:-0} == 1 ]]; then
+      tls=(--ssl-mode=VERIFY_IDENTITY)
+    fi
+    "$program" --defaults-file="$config" "${tls[@]}" "$@"
   fi
 }
 

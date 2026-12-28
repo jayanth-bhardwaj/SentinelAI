@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from typing import ClassVar
 
@@ -21,7 +22,8 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from .private_settings import required, secret
 
 ROOT = Path(__file__).resolve().parents[1]
-load_dotenv(ROOT / ".env")
+if os.getenv("SENTINEL_ENV") != "production":
+    load_dotenv(ROOT / ".env")
 
 
 def connect():
@@ -46,6 +48,13 @@ def connect():
 
 class Base(DeclarativeBase):
     pass
+
+
+class WorkerHeartbeat(Base):
+    __tablename__ = "worker_heartbeat"
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    build: Mapped[str] = mapped_column(String(96))
+    last_seen: Mapped[int] = mapped_column(BigInteger)
 
 
 class User(Base):

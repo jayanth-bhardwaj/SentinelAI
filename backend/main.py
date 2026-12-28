@@ -35,6 +35,7 @@ from . import (
     report_files,
     reports,
     response,
+    runtime,
     telemetry,
     websites,
 )
@@ -42,7 +43,12 @@ from .database import ROOT, Audit, Login, Run, User, sessions
 from .simulator import Scenario, sample, snapshot
 
 OTLP_PATHS = {"/v1/" + k for k in collectors.FORMATS}
-app = FastAPI(title="SentinelAI", version="0.1.0", lifespan=websites.lifespan)
+app = FastAPI(
+    title="SentinelAI",
+    version=runtime.VERSION,
+    lifespan=websites.lifespan,
+    openapi_url=None if runtime.PRODUCTION else "/openapi.json",
+)
 DB = Annotated[Session, Depends(sessions)]
 DEMO_ENABLED = os.getenv("SENTINEL_DEMO", "false").lower() == "true"
 SECURE = os.getenv("COOKIE_SECURE", "true").lower() == "true"
@@ -243,8 +249,17 @@ async def database_unavailable(request, exc):
     )
 
 
+@app.get("/api/version")
+def version():
+    return {"version": runtime.VERSION}
+
+
 @app.get("/api/ready")
 def ready(db: DB):
+    if runtime.PRODUCTION and not runtime.worker_ready(db, now()):
+        raise HTTPException(
+            503, "Worker or schema unavailable.", headers={"Retry-After": "15"}
+        )
     if maintenance.overdue(db, now()):
         raise HTTPException(
             503, "Scheduled work is overdue.", headers={"Retry-After": "15"}

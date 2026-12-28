@@ -2,6 +2,8 @@
 
 The private preview can sleep and requires browser authentication. For continuous operation, use an always-on host with MySQL 8, a stable HTTPS endpoint and a service supervisor. Allow only authorized users on this installation. Keep registration behind access controls. The examples here assume a Linux host with systemd and a TLS reverse proxy on the same machine.
 
+For the separate Docker installation with automatic HTTPS, private registration and a worker heartbeat, follow [Production releases](production.md). Keep only one deployment writing to a database at a time.
+
 ## Process layout
 
 By default the API starts three website check loops and one model training loop. The same process removes expired sign-ins every five minutes in batches of up to 500, with a one-second pause between full batches. For separate services, set `SENTINEL_WORKERS=external` on the API and start `python -m backend.worker` on the same application version and database. Run one worker process per installation. If the API restarts, the worker can continue writing observations and updating models. Due times live in MySQL. Resuming after downtime checks current conditions without inventing missing data.
@@ -24,7 +26,7 @@ curl --fail http://127.0.0.1:8100/api/ready
 
 ## Health and recovery
 
-Use `/api/health` for basic API and database connectivity. Alert on sustained HTTP 503 responses from `/api/ready`. It also checks for website checks overdue by more than three minutes and enabled training jobs overdue by more than five minutes. Reporting deadlines, outstanding escalation steps and queued notification deliveries more than three minutes overdue also fail readiness. Each worker loop restarts independently after an unexpected failure. An idle queue cannot reveal a stopped worker. Monitor the process separately. Keep ingest available during a worker backlog to avoid losing measurements.
+Use `/api/health` for basic API and database connectivity. Alert on sustained HTTP 503 responses from `/api/ready`. It also checks for website checks overdue by more than three minutes and enabled training jobs overdue by more than five minutes. Reporting deadlines, outstanding escalation steps and queued notification deliveries more than three minutes overdue also fail readiness. Each worker loop restarts independently after an unexpected failure. With the default systemd settings an idle queue cannot reveal a stopped worker. In production mode a worker heartbeat expires after 60 seconds. Monitor the process separately. Keep ingest available during a worker backlog to avoid losing measurements.
 
 MySQL pool checkout and PyMySQL connection setup each have a four-second timeout. These limits do not cap query execution. Database connection failures and pool exhaustion return HTTP 503 with a five-second retry hint. Retry ingestion with the original event IDs. For other writes, verify the saved state before repeating the action.
 
@@ -39,7 +41,7 @@ To return to embedded scheduling, stop and disable the worker service, remove th
 
 ## Reporting and administration upgrade
 
-Use the [upgrade steps](operations.md#upgrade-and-deployment) on a verified backup first. Install the updated Python requirements in the API and worker environments before enabling reports. Check that the application and database volumes have enough space for the dependencies and indexes. Check the new revision with `python -m alembic current`. The expected revision is `cc71da6e3a09`. Restart both processes together with matching settings. The worker supervises report delivery and age expiry alongside existing jobs. Overdue report and retention deadlines also affect readiness after three minutes.
+Use the [upgrade steps](operations.md#upgrade-and-deployment) on a verified backup first. Install the updated Python requirements in the API and worker environments before enabling reports. Check that the application and database volumes have enough space for the dependencies and indexes. Check the new revision with `python -m alembic current`. The reporting and governance upgrade ends at `cc71da6e3a09`. The current release also adds the worker heartbeat in `d4a8b236f015`. Restart both processes together with matching settings. The worker supervises report delivery and age expiry alongside existing jobs. Overdue report and retention deadlines also affect readiness after three minutes.
 
 For private settings on Linux, optionally configure `DATABASE_URL_FILE`, `MYSQL_PASSWORD_FILE`, `SENTINEL_SMTP_PASSWORD_FILE` or `SENTINEL_DESTINATIONS_FILE`. Use an absolute path to a regular UTF-8 file of at most 64 KiB, owned by the service account or root and readable only by its owner. Use a protected parent directory and mode 0400 or 0600. Do not use symlinks. The file overrides the matching environment value. Store the same JSON structure described in the [delivery guide](operations.md#external-delivery) for destinations. Database settings load at startup. Restart both processes after rotation and check queued jobs. A missing or invalid configured file does not fall back to a plaintext environment value.
 

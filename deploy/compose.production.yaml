@@ -1,0 +1,96 @@
+name: sentinel-production
+x-service: &app
+  image: "${SENTINEL_IMAGE:?supply a pinned image}"
+  read_only: true
+  init: true
+  user: "10001:10001"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:rw,nosuid,nodev,size=128m,mode=1777"]
+  stop_grace_period: 45s
+  environment: &runtime
+    SENTINEL_DESTINATIONS_FILE: "${SENTINEL_DESTINATIONS_FILE:-}"
+    SENTINEL_SMTP_HOST: "${SENTINEL_SMTP_HOST:-}"
+    SENTINEL_SMTP_PORT: "${SENTINEL_SMTP_PORT:-465}"
+    SENTINEL_SMTP_FROM: "${SENTINEL_SMTP_FROM:-}"
+    SENTINEL_SMTP_USER: "${SENTINEL_SMTP_USER:-}"
+    SENTINEL_SMTP_PASSWORD_FILE: "${SENTINEL_SMTP_PASSWORD_FILE:-}"
+    SENTINEL_BACKUP_STATUS: "${SENTINEL_CONTAINER_BACKUP_STATUS:-}"
+    DATABASE_URL_FILE: /run/sentinel/database.url
+    SENTINEL_REGISTRATION: "${SENTINEL_REGISTRATION:-closed}"
+  volumes:
+    - type: bind
+      source: "${SENTINEL_CONFIG:?supply an absolute configuration directory}/runtime"
+      target: /run/sentinel
+      read_only: true
+      bind: {create_host_path: false}
+  logging: &logs
+    driver: local
+    options: {max-size: "10m", max-file: "3"}
+
+services:
+  migrate:
+    <<: *app
+    profiles: [tools]
+    environment:
+      DATABASE_URL_FILE: /run/sentinel/database.url
+      SENTINEL_REGISTRATION: closed
+    command: [python, -m, backend.release, plan]
+    volumes:
+      - type: bind
+        source: "${SENTINEL_CONFIG}/migration"
+        target: /run/sentinel
+        read_only: true
+        bind: {create_host_path: false}
+
+  worker:
+    <<: *app
+    restart: unless-stopped
+    command: [python, -m, backend.worker]
+    healthcheck:
+      test: ["CMD", "python", "-m", "backend.worker", "--check"]
+      interval: 15s
+      timeout: 10s
+      start_period: 45s
+      retries: 4
+
+  api:
+    <<: *app
+    restart: unless-stopped
+    environment:
+      <<: *runtime
+      FORWARDED_ALLOW_IPS: "172.28.139.2"
+    networks: [edge]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8100/api/ready', timeout=8).close()"]
+      interval: 10s
+      timeout: 10s
+      start_period: 45s
+      retries: 4
+
+  proxy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    logging: *logs
+    ports: ["80:80", "443:443"]
+    networks:
+      edge:
+        ipv4_address: 172.28.139.2
+    environment:
+      SENTINEL_DOMAIN: "${SENTINEL_DOMAIN:?supply the public hostname}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - tls:/data
+      - proxy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  edge:
+    ipam:
+      config: [{subnet: 172.28.139.0/24, ip_range: 172.28.139.128/25}]
+volumes:
+  tls:
+  proxy_config:

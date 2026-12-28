@@ -1,6 +1,8 @@
 # SentinelAI
 Intelligent Cloud Operations & Security Platform
 
+[Production setup, release checks and rollback](docs/production.md) · [Release notes](CHANGELOG.md)
+
 ## Monitor your own work
 
 Open [Reports](docs/reporting.md) to review a service’s availability, resource trends and incident history. Manage teams, failed deliveries and device sessions under [Security Center](docs/access.md). Existing installations should follow the [upgrade guide](docs/operations.md#upgrade-and-deployment) before starting this release.

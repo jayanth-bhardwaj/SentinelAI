@@ -1,0 +1,15 @@
+{
+    admin off
+}
+
+{$SENTINEL_DOMAIN} {
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        Referrer-Policy "no-referrer"
+        -Server
+    }
+    request_body {
+        max_size 2097152
+    }
+    reverse_proxy api:8100
+}

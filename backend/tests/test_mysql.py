@@ -28,6 +28,7 @@ def mysql_engine():
             conn.exec_driver_sql(f"CREATE DATABASE {name}")
         try:
             with pytest.MonkeyPatch.context() as patch:
+                patch.delenv("DATABASE_URL_FILE", raising=False)
                 patch.setenv(
                     "DATABASE_URL",
                     url.set(database=name).render_as_string(hide_password=False),
@@ -47,7 +48,17 @@ def mysql_engine():
                     command.check(cfg)
                     command.downgrade(cfg, "base")
                     assert set(inspect(engine).get_table_names()) <= {"alembic_version"}
-                    command.upgrade(cfg, "head")
+                    from backend import release
+
+                    # Test the production runner from the previous installed revision.
+                    command.upgrade(cfg, "cc71da6e3a09")
+                    with engine.connect() as conn:
+                        expected = release.plan(conn)
+                        assert " cc71da6e3a09 " in expected
+                        release.apply(conn, expected)
+                        with pytest.raises(RuntimeError, match="changed"):
+                            release.apply(conn, expected)
+                        release.apply(conn, release.plan(conn))
                     command.check(cfg)
                     yield engine
                 finally:
@@ -173,3 +184,17 @@ def test_project_invitation_lifecycle(mysql_engine):
         projects.remove(db, owner, pid)
         assert db.get(ProjectAccess, (pid, guest.id)) is None
         assert not projects.list_projects(db, guest)
+
+
+def test_migration_exclusion_and_database_guards(mysql_engine):
+    from backend import release
+
+    with mysql_engine.connect() as a, mysql_engine.connect() as b:
+        with release.locked(a), pytest.raises(RuntimeError, match="running"):
+            release.apply(b, release.plan(b))
+        with release.locked(b):
+            pass
+        a.exec_driver_sql("UPDATE alembic_version SET version_num='unknown'")
+        with pytest.raises(RuntimeError, match="Unknown"):
+            release.plan(a)
+        a.rollback()
