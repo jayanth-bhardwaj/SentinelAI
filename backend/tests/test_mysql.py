@@ -43,6 +43,10 @@ def mysql_engine():
                             conn.exec_driver_sql("SELECT DATABASE()").scalar_one()
                             == name
                         )
+                    from backend import runtime
+
+                    with Session(engine) as db:
+                        assert not runtime.current(db)
                     cfg = Config("alembic.ini")
                     command.upgrade(cfg, "head")
                     command.check(cfg)
@@ -52,6 +56,14 @@ def mysql_engine():
 
                     # Test the production runner from the previous installed revision.
                     command.upgrade(cfg, "cc71da6e3a09")
+                    with Session(engine) as db:
+                        from fastapi import HTTPException
+
+                        from backend.main import ready
+
+                        with pytest.raises(HTTPException, match="schema") as failure:
+                            ready(db)
+                        assert failure.value.status_code == 503
                     with engine.connect() as conn:
                         expected = release.plan(conn)
                         assert " cc71da6e3a09 " in expected

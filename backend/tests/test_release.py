@@ -96,3 +96,46 @@ def test_private_provisioning(engine):
         db.commit()
         with pytest.raises(IntegrityError):
             role.provision(db, "operator", "Member", password)
+
+
+def test_diagnostics_report_schema_without_reading_project_data(engine, monkeypatch):
+    from backend import doctor, maintenance
+
+    monkeypatch.setattr(runtime, "PRODUCTION", False)
+    with Session(engine) as db:
+        checks = doctor.database_checks(db, runtime, maintenance)
+        assert checks == {"database": "ok", "schema": "missing migration history"}
+        db.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32))"))
+        db.execute(text("INSERT INTO alembic_version VALUES ('older')"))
+        checks = doctor.database_checks(db, runtime, maintenance)
+        assert checks == {"database": "ok", "schema": "revision mismatch"}
+        db.execute(
+            text("UPDATE alembic_version SET version_num=:rev"),
+            {"rev": runtime.schema_head()},
+        )
+        assert doctor.database_checks(db, runtime, maintenance)["deadlines"] == "ok"
+        monkeypatch.setattr(runtime, "PRODUCTION", True)
+        assert "missing" in doctor.database_checks(db, runtime, maintenance)["worker"]
+
+
+def test_doctor_rejects_stale_build_and_collectors(tmp_path, monkeypatch):
+    from backend import doctor
+
+    monkeypatch.delenv("SENTINEL_REVISION", raising=False)
+    dist = tmp_path / "frontend/dist"
+    public = tmp_path / "frontend/public"
+    (dist / "assets").mkdir(parents=True)
+    public.mkdir()
+    (tmp_path / "VERSION").write_text("1.0")
+    (dist / "sentinel-build.json").write_text('{"version":"1.0","revision":"local"}')
+    (dist / "index.html").write_text('<script src="/assets/main.js"></script>')
+    assert doctor.console_status(tmp_path) == "missing console assets"
+    (dist / "assets/main.js").write_text("console.log(1)")
+    for name in ("collector", "connect", "stream", "outbox"):
+        for folder in [public, dist]:
+            (folder / f"sentinel_{name}.py").write_text("ok")
+    assert doctor.console_status(tmp_path) == "ok"
+    (public / "sentinel_connect.py").write_text("new")
+    assert doctor.console_status(tmp_path) == "collector mismatch"
+    monkeypatch.setenv("SENTINEL_REVISION", "different")
+    assert doctor.console_status(tmp_path) == "release mismatch"

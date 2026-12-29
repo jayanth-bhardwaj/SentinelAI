@@ -22,4 +22,5 @@ docker run --rm --read-only --network none --tmpfs /tmp:rw,nosuid,nodev,mode=177
   python -c "from backend.main import app; assert app.version"
   python -c "from backend.runtime import pulse; pulse()"
   python -m backend.worker --check
+  python -m backend.doctor
 '

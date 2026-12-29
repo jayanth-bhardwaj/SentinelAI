@@ -9,7 +9,7 @@ state=${SENTINEL_STATE:?set a private release state directory}
 domain=${SENTINEL_DOMAIN:?set the public hostname}
 [[ $state == /* && $state != / && ${SENTINEL_CONFIG:-} == /* ]] || fail "Use absolute paths."
 [[ $domain =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$ ]] || fail "Invalid public hostname."
-[[ $mode == deploy || $mode == rollback ]] || fail "Use deploy IMAGE@sha256:... or rollback."
+[[ $mode == deploy || $mode == check || $mode == rollback ]] || fail "Use check IMAGE, deploy IMAGE or rollback."
 mkdir -p -- "$state"
 [[ ! -L $state && -O $state && $(stat -c %a "$state") == 700 ]] || fail "Use your own 0700 state directory."
 exec 9>"$state/lock"
@@ -42,7 +42,8 @@ docker run --rm --network none -e SENTINEL_DOMAIN -v "$PWD/Caddyfile:/etc/caddy/
 plan() { compose run --rm --no-deps -T "$1" python -m backend.release plan; }
 expected=$(plan migrate)
 [[ $expected =~ ^[a-fA-F0-9-]{36}\ [a-zA-Z][a-zA-Z0-9_]{0,60}\ (empty|[a-f0-9]{12})\ [a-f0-9]{12}$ ]] || fail "Unexpected database preflight."
-[[ $(plan api) == "$expected" ]] || fail "Runtime and migration database mismatch."
+runtime_plan=$(plan api)
+[[ $runtime_plan == "$expected" ]] || fail "Runtime and migration database mismatch."
 read -r server database current target <<< "$expected"
 identity="$server $database"
 if [[ -n $active && $active != "$identity $current "* ]]; then
@@ -63,6 +64,11 @@ if [[ $current != empty && $current != "$target" ]]; then
   backup=1
 fi
 
+if [[ $mode == check ]]; then
+  echo "Preflight passed for $image. Schema $current -> $target. No services stopped."
+  exit 0
+fi
+
 start() {
   compose up -d --force-recreate --wait --wait-timeout 150 worker api proxy &&
     curl --silent --show-error --fail --noproxy '*' --resolve "$domain:443:127.0.0.1" \
@@ -74,9 +80,12 @@ recover() {
   local rc=$?
   trap - EXIT
   echo "Release interrupted. Check the services and database." >&2
-  if [[ -n $active && $current == "$target" ]]; then
+  # Before DDL, a failed snapshot can safely return to the old schema.
+  # After DDL begins, never infer that a stale version row means no changes.
+  if [[ -n $active && ( $migrating == 0 || $current == "$target" ) ]]; then
     export SENTINEL_IMAGE=${active##* }
-    if pinned "$SENTINEL_IMAGE" && [[ $(plan api) == "$expected" ]] && start; then
+    if pinned "$SENTINEL_IMAGE" && runtime_plan=$(plan api) &&
+      [[ $runtime_plan == "$identity $current $current" ]] && start; then
       echo "Previous application restored. Deployment failed." >&2
       exit "$rc"
     fi
@@ -86,6 +95,7 @@ recover() {
   exit "$rc"
 }
 
+migrating=0
 trap recover EXIT
 compose stop proxy api worker
 if (( backup )); then
@@ -94,6 +104,7 @@ if (( backup )); then
   echo "Verified pre-upgrade backup $archive"
   bash check-space.sh "$state"
 fi
+migrating=1
 compose run --rm --no-deps -T migrate python -m backend.release apply --expected "$expected"
 start
 new="$identity $target $image"

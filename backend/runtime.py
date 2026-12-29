@@ -8,6 +8,7 @@ from functools import cache
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import text
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import Session
 
 from .database import ROOT, WorkerHeartbeat, engine
@@ -47,9 +48,16 @@ def validate_settings(url):
 
 
 def current(db):
-    return db.execute(
-        text("SELECT version_num FROM alembic_version")
-    ).scalars().all() == [schema_head()]
+    try:
+        versions = (
+            db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
+        )
+    except ProgrammingError as exc:
+        # MySQL ER_NO_SUCH_TABLE on a new, unversioned database.
+        if exc.orig.args and exc.orig.args[0] == 1146:
+            return False
+        raise
+    return versions == [schema_head()]
 
 
 def startup():

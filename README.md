@@ -50,6 +50,8 @@ Sign-in is the default. Usernames accept 3–32 ASCII letters, digits, underscor
 
 ## Verification
 
+Run `python -m backend.doctor` from the configured application environment after building the console and migrating the database. It performs read-only checks and exits with a nonzero code on failure. See [diagnostics](docs/production.md#diagnose-a-private-installation) and [real-project testing](docs/real-project-testing.md).
+
 Install the development dependencies with `python -m pip install -r backend/requirements-dev.txt`. The base requirements exclude test and lint tools. Browser tests also require Playwright, Chromium and psutil. Use a disposable instance with a separate database for browser tests.
 
 For simulator regression tests only, set `SENTINEL_DEMO=true` on the development API, restart it and visit `/?demo=1`. Regular sign-in stays separate. Keep this setting disabled on shared deployments.

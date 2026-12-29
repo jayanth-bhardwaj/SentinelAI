@@ -256,6 +256,14 @@ def version():
 
 @app.get("/api/ready")
 def ready(db: DB):
+    if (
+        not runtime.PRODUCTION
+        and db.get_bind().dialect.name in {"mysql", "mariadb"}
+        and not runtime.current(db)
+    ):
+        raise HTTPException(
+            503, "Database schema needs attention.", headers={"Retry-After": "15"}
+        )
     if runtime.PRODUCTION and not runtime.worker_ready(db, now()):
         raise HTTPException(
             503, "Worker or schema unavailable.", headers={"Retry-After": "15"}

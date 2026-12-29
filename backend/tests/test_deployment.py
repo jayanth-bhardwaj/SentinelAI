@@ -22,7 +22,9 @@ case " $* " in
   *" config --images "*) echo caddy:test ;;
   *" backend.release plan "*)
     if [[ $* == *" api "* && $MISMATCH ]]; then exit 1; fi
-    echo "$SERVER sentinel $CURRENT $HEAD" ;;
+    target=$HEAD
+    if [[ $SENTINEL_IMAGE == "$OLD_IMAGE" ]]; then target=$OLD_TARGET; fi
+    echo "$SERVER sentinel $CURRENT $target" ;;
   *" backend.release apply "*) [[ -z $FAIL_APPLY ]] ;;
   *" up "*) [[ $SENTINEL_IMAGE != "$UNHEALTHY" ]] ;;
 esac
@@ -109,3 +111,24 @@ def test_failed_migration_and_cross_schema_rollback(host):
     assert host("deploy", SECOND, CURRENT=PREVIOUS)[0] == 0
     code, log, _ = host("rollback")
     assert code and " stop " not in log
+
+
+def test_check_never_stops_or_migrates(host, tmp_path):
+    code, log, errors = host("check", FIRST, CURRENT=PREVIOUS)
+    assert code == 0, errors
+    assert "mysql " in log and " backend.release plan" in log
+    for command in (" stop ", " up ", "mysqldump ", " apply "):
+        assert command not in log
+    assert not (tmp_path / "state/releases").exists()
+    assert host("check", FIRST, CURRENT=PREVIOUS, BACKUP_DB="other")[0]
+
+
+def test_backup_failure_recovers_old_build_only_before_ddl(host, tmp_path):
+    assert host("deploy", FIRST, CURRENT=PREVIOUS, TARGET=PREVIOUS)[0] == 0
+    options = {"CURRENT": PREVIOUS, "OLD_IMAGE": FIRST, "OLD_TARGET": PREVIOUS}
+    code, log, errors = host("deploy", SECOND, FAIL_DUMP="yes", **options)
+    assert code and "Previous application restored" in errors
+    assert " up " in log and " apply " not in log
+    assert SECOND not in (tmp_path / "state/releases").read_text()
+    code, log, errors = host("deploy", SECOND, FAIL_APPLY="yes", **options)
+    assert code and "manual recovery" in errors and " up " not in log

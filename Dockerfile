@@ -5,7 +5,8 @@ RUN npm ci --no-audit --no-fund
 COPY frontend/index.html frontend/tsconfig.json frontend/vite.config.ts ./
 COPY frontend/public/ public/
 COPY frontend/src/ src/
-RUN npm run build
+ARG REVISION=local
+RUN SENTINEL_REVISION="$REVISION" npm run build
 
 FROM python:3.12-slim-bookworm
 WORKDIR /app

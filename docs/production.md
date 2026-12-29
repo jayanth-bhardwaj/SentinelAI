@@ -55,6 +55,7 @@ Load the host settings above. Run the [release script](../deploy/release.sh) wit
 
 ```sh
 export SENTINEL_IMAGE="$SENTINEL_REPOSITORY@sha256:REPLACE_WITH_64_HEX_DIGITS"
+bash deploy/release.sh check "$SENTINEL_IMAGE"
 bash deploy/release.sh deploy "$SENTINEL_IMAGE"
 stack=(docker compose --env-file /dev/null -p sentinel-production -f deploy/compose.production.yaml)
 "${stack[@]}" ps
@@ -67,6 +68,20 @@ The [account utility](../backend/role.py) prompts twice for a password. It rejec
 
 The release script compares server UUID, database name and installed revision across credentials. An empty database can be initialized. Unknown or conflicting revisions and populated databases without migration history stop the release. Before a schema change on an existing database it verifies the backup destination, stops this stack, dumps the database, verifies the archive and checks disk space again. The migration holds a MySQL lock, checks the expected state again, upgrades and compares the tables with the application models. A successful release requires healthy containers and an HTTPS readiness response through Caddy. The script records the active and previous successful digests in `$SENTINEL_STATE/releases`.
 
+## Diagnose a private installation
+
+From the repository root, run `python -m backend.doctor` with the same interpreter and settings as the service. On Compose use `"${stack[@]}" exec api python -m backend.doctor`. It reads local files and queries the configured database. It does not change the schema, trigger tasks or output credentials. A zero exit status means the checks passed. Run the HTTP health and readiness checks as well. The command cannot prove that a proxy routes requests correctly or that external senders can connect.
+
+| Failing check | What to do |
+| --- | --- |
+| Configuration or database | Check the service's private file permissions, driver, database endpoint, TLS and grants. Never print connection strings to a shared terminal. |
+| Schema | Verify the database identity, make and restore-test a backup, then follow the [upgrade guide](operations.md#upgrade-and-deployment). Do not stamp a revision to bypass a mismatch. |
+| Console | Rebuild from the same checkout with `npm --prefix frontend ci` followed by `npm --prefix frontend run build`. For containers replace the whole image. The check compares release metadata, bundle references and the downloadable Python collectors. |
+| Python dependency | Reinstall the pinned backend requirements in the service environment. Restart the affected service and verify an actual export. |
+| Worker or deadlines | Inspect backlog, clock skew and worker build. Check the worker heartbeat in production. An idle embedded development worker has no heartbeat. |
+
+Before a future production release, `bash deploy/release.sh check "$SENTINEL_IMAGE"` runs preflight only. It can download images, create the private state directory and lock, and run temporary containers. It checks Docker capacity, proxy configuration and database identities, including the backup client when an existing schema needs upgrading. It does not stop services, perform a dump, run a migration, obtain certificates or record a successful deployment. Test the restore separately.
+
 ## Monitoring and integrations
 
 - [Health](../backend/main.py) at `/api/health` checks API and database connectivity. Production `/api/ready` also checks the migration revision, scheduled work and [worker heartbeat](../backend/runtime.py). A worker updates the heartbeat every 15 seconds. A missing heartbeat, a different build or an age over 60 seconds fails readiness even on an idle system. Keep clocks synchronized. A backlog can fail readiness while ingestion still works.
@@ -78,7 +93,7 @@ The release script compares server UUID, database name and installed revision ac
 
 Run `bash deploy/release.sh rollback` with the same host settings. It allows the previous healthy image only on the same server, database and schema. This rolls back application code. It retains the host configuration, Caddy configuration and existing database contents. Check compatibility of the deployment files and restore the matching reviewed versions if needed. Refresh `SENTINEL_IMAGE` in the operator shell after switching.
 
-When a same-schema release fails after shutdown, the script attempts to restore the last healthy image and still exits with an error. After a schema change, ambiguous state or a failed first install, it holds services for manual recovery. MySQL can commit table changes even during a failed migration. Preserve the release state, failed database, backup and logs. Never stamp a revision manually to bypass a failed check. Inspect the migration state before retrying. For recovery, restore into a separate database, use the matching release and a new state directory, verify restored data and sessions in isolation and switch traffic only after the [recovery checks](recovery.md) pass. Reconcile writes since the backup.
+If a backup fails before migration begins, the script checks that the previous image still expects the installed schema on the same database. When this check succeeds or a same-schema release fails after shutdown, the script attempts to restore the last healthy image and still exits with an error. If a schema change has begun, recovery state is unclear or a first install fails, it holds services for manual recovery. MySQL can commit table changes even during a failed migration. Preserve the release state, failed database, backup and logs. Never stamp a revision manually to bypass a failed check. Inspect the migration state before retrying. For recovery, restore into a separate database, use the matching release and a new state directory, verify restored data and sessions in isolation and switch traffic only after the [recovery checks](recovery.md) pass. Reconcile writes since the backup.
 
 ## GitHub Actions
 
