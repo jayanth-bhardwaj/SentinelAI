@@ -26,6 +26,10 @@ if os.getenv("SENTINEL_ENV") != "production":
     load_dotenv(ROOT / ".env")
 
 
+POOL_SIZE = 5
+MAX_OVERFLOW = 10
+
+
 def connect():
     url = secret("DATABASE_URL") or URL.create(
         "mysql+pymysql",
@@ -40,7 +44,12 @@ def connect():
     # imports and training must see commits made while waiting for that lock.
     options = {}
     if make_url(url).get_backend_name() in {"mysql", "mariadb"}:
-        options.update(isolation_level="READ COMMITTED", pool_timeout=4)
+        options.update(
+            isolation_level="READ COMMITTED",
+            pool_timeout=4,
+            pool_size=POOL_SIZE,
+            max_overflow=MAX_OVERFLOW,
+        )
         if make_url(url).drivername in {"mysql+pymysql", "mariadb+pymysql"}:
             options["connect_args"] = {"connect_timeout": 4}
     return create_engine(url, pool_pre_ping=True, pool_recycle=1800, **options)

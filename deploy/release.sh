@@ -26,10 +26,15 @@ if [[ $mode == rollback ]]; then
 fi
 pinned() { [[ $1 =~ ^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$ ]]; }
 pinned "$image" || fail "Use an immutable registry image digest."
+export SENTINEL_OFFSITE_ENABLED=0
 export SENTINEL_IMAGE=$image COMPOSE_DISABLE_ENV_FILE=1 SENTINEL_COMPOSE=0 SENTINEL_BACKUP_TLS=1
+files=(-f compose.production.yaml)
+if [[ ${SENTINEL_JOURNAL:-0} == 1 ]]; then
+  files+=(-f compose.journal.yaml)
+fi
 compose() {
   docker compose --env-file /dev/null --project-name sentinel-production \
-    -f compose.production.yaml "$@"
+    "${files[@]}" "$@"
 }
 compose --profile tools config --quiet
 bash check-space.sh "$state"

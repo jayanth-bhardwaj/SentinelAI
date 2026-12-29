@@ -1,0 +1,17 @@
+# Optional centralized journal for a Linux Docker host with systemd.
+x-journal: &journal
+  driver: journald
+  options:
+    tag: "sentinel.{{.Name}}"
+    mode: non-blocking
+    max-buffer-size: 4m
+services:
+  api:
+    logging: !override
+      <<: *journal
+  worker:
+    logging: !override
+      <<: *journal
+  proxy:
+    logging: !override
+      <<: *journal

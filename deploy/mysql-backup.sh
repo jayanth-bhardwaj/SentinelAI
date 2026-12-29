@@ -51,6 +51,9 @@ case "$operation" in
       chmod 0644 "$marker"
       mv -fT -- "$marker" "$SENTINEL_BACKUP_STATUS"
     fi
+    if [[ ${SENTINEL_OFFSITE_ENABLED:-0} == 1 ]]; then
+      bash "$(dirname "$0")/offsite.sh" "$dest/data.sql.gz" >&2
+    fi
     echo "$dest/data.sql.gz"
     ;;
   verify) verify "$path" ;;

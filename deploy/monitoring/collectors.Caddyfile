@@ -1,0 +1,28 @@
+{
+    admin off
+    auto_https off
+}
+
+https://:9443 {
+    tls /run/tls/server.crt /run/tls/server.key {
+        client_auth {
+            mode require_and_verify
+            trust_pool file {
+                pem_file /run/tls/collector-ca.crt
+            }
+        }
+    }
+    @ingest {
+        method POST
+        path /api/ingest /v1/logs /v1/traces /v1/metrics
+    }
+    handle @ingest {
+        request_body {
+            max_size 262144
+        }
+        reverse_proxy api:8100
+    }
+    handle {
+        respond 404
+    }
+}

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, stamp } from "./data";
 import { useData } from "./useData";
 
@@ -33,12 +33,26 @@ type Jobs = {
     cadence: string;
   }[];
 };
+type Resources = {
+  worker: string;
+  heartbeat_age: number | null;
+  uptime: number;
+  cpu_pct: number | null;
+  rss_bytes: number | null;
+  disk_available: number | null;
+  disk_total: number | null;
+  db_latency_ms: number;
+  pool_used: number | null;
+  pool_limit: number | null;
+};
 type Health = {
+  resources?: Resources;
   jobs: Record<string, { due: number; oldest: number | null }>;
   overdue: boolean;
   failed_deliveries: number;
   failed_schedules: number;
   backup: { state: string; at?: number };
+  offsite?: { state: string; at?: number };
   checked: number;
 };
 function useAction() {
@@ -280,8 +294,79 @@ function JobPanel() {
   );
 }
 
+function memory(bytes: number | null) {
+  if (bytes === null) return "Unavailable";
+  return bytes >= 1073741824
+    ? (bytes / 1073741824).toFixed(1) + " GiB"
+    : Math.round(bytes / 1048576) + " MiB";
+}
+
+function ResourcePanel({ r }: { r: Resources }) {
+  const space =
+    r.disk_available !== null && r.disk_total
+      ? Math.round((r.disk_available / r.disk_total) * 100)
+      : null;
+  const pool = r.pool_limit && r.pool_used !== null;
+  return (
+    <section aria-label="Runtime measurements">
+      <h3>Runtime measurements</h3>
+      <dl className="runtime-grid">
+        <div data-warning={r.worker !== "Healthy" && r.worker !== "Embedded"}>
+          <dt>Worker</dt>
+          <dd>{r.worker}</dd>
+          <small>
+            {r.heartbeat_age === null
+              ? "No heartbeat"
+              : r.heartbeat_age < 0
+                ? "Check clock sync"
+                : `Heartbeat ${r.heartbeat_age}s ago`}
+          </small>
+        </div>
+        <div>
+          <dt>API CPU</dt>
+          <dd>{r.cpu_pct === null ? "Sampling…" : r.cpu_pct + "%"}</dd>
+          <small>Of one CPU core</small>
+        </div>
+        <div>
+          <dt>API memory</dt>
+          <dd>{memory(r.rss_bytes)}</dd>
+          <small>Resident memory</small>
+        </div>
+        <div data-warning={space !== null && space < 10}>
+          <dt>Free disk</dt>
+          <dd>{memory(r.disk_available)}</dd>
+          <small>
+            {space === null
+              ? "Application volume"
+              : `${space}% of ${memory(r.disk_total)}`}
+          </small>
+        </div>
+        <div>
+          <dt>Database probe</dt>
+          <dd>{r.db_latency_ms} ms</dd>
+          <small>One test query</small>
+        </div>
+        <div>
+          <dt>API connections</dt>
+          <dd>{pool ? `${r.pool_used} / ${r.pool_limit}` : "Unavailable"}</dd>
+          <small>In use / pool limit</small>
+        </div>
+      </dl>
+      <small>
+        API uptime {Math.floor(r.uptime / 60)} min · Refreshes every 30s
+      </small>
+    </section>
+  );
+}
+
 function Status() {
   const [tick, reload] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (!document.hidden) reload((t) => t + 1);
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, []);
   const { data: d, error } = useData<Health>("admin/health", tick);
   return (
     <>
@@ -296,12 +381,20 @@ function Status() {
             {d.overdue
               ? "Scheduled work is overdue"
               : "No overdue work detected"}
-            . An idle queue cannot confirm that a worker is running.
+            .
           </p>
+          {d.resources && <ResourcePanel r={d.resources} />}
+          <h3>Recovery and scheduled work</h3>
           <p>
             Verified backup status · {d.backup.state}{" "}
             {d.backup.at && stamp(d.backup.at)}
           </p>
+          {d.offsite && (
+            <p>
+              Off-site copy · {d.offsite.state}{" "}
+              {d.offsite.at && stamp(d.offsite.at)}
+            </p>
+          )}
           <p>
             {d.failed_deliveries} failed notifications · {d.failed_schedules}{" "}
             failed schedules
@@ -310,7 +403,10 @@ function Status() {
             <div className="access-row" key={k}>
               <b>{k}</b>
               <span>
-                {v.due} due {v.oldest ? "· Oldest " + stamp(v.oldest) : ""}
+                {v.due} due{" "}
+                {v.oldest !== null
+                  ? `· Longest wait ${Math.max(0, d.checked - v.oldest)}s`
+                  : ""}
               </span>
             </div>
           ))}

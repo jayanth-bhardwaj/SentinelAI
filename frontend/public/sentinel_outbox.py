@@ -4,8 +4,33 @@ import hashlib
 import json
 import os
 import sqlite3
+import ssl
 import stat
 from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import HTTPSHandler, build_opener
+
+
+def private_client(endpoint, redirect):
+    # Only used for ingest. Never present our client identity to monitored websites.
+    if urlsplit(endpoint).scheme != "https":
+        raise SystemExit("Collector certificates require an HTTPS ingest endpoint.")
+    try:
+        cert = os.environ["SENTINEL_CLIENT_CERT"]
+        key = Path(os.environ["SENTINEL_CLIENT_KEY"])
+        ca = os.environ["SENTINEL_SERVER_CA"]
+        info = key.stat()
+        if not cert or not ca or key.is_symlink() or not stat.S_ISREG(info.st_mode):
+            raise ValueError
+        if os.name == "posix" and (info.st_uid != os.geteuid() or info.st_mode & 0o077):
+            raise ValueError
+        context = ssl.create_default_context(cafile=ca)
+        context.load_cert_chain(cert, key, password=lambda: "")
+        return build_opener(redirect, HTTPSHandler(context=context))
+    except (KeyError, OSError, ValueError):
+        raise SystemExit(
+            "Check collector certificate, private key permissions and server CA."
+        ) from None
 
 
 class Outbox:

@@ -11,5 +11,6 @@
     request_body {
         max_size 2097152
     }
+    respond /internal/* 404
     reverse_proxy api:8100
 }

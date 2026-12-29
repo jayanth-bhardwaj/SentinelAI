@@ -3,6 +3,8 @@ Intelligent Cloud Operations & Security Platform
 
 [Production setup, release checks and rollback](docs/production.md) · [Release notes](CHANGELOG.md)
 
+[Private platform monitoring](docs/platform-monitoring.md) · [Real Project 1 system design](docs/real-project-1.md) · [Project 1 PDF](docs/Real-Project-1.pdf)
+
 ## Monitor your own work
 
 Open [Reports](docs/reporting.md) to review a service’s availability, resource trends and incident history. Manage teams, failed deliveries and device sessions under [Security Center](docs/access.md). Existing installations should follow the [upgrade guide](docs/operations.md#upgrade-and-deployment) before starting this release.

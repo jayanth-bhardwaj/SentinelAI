@@ -1,0 +1,47 @@
+groups:
+  - name: sentinel
+    rules:
+      - alert: SentinelScrapeFailed
+        expr: up{job="sentinel-api"} == 0
+        for: 2m
+        annotations:
+          summary: Check API reachability, database and metrics credentials.
+      - alert: SentinelWorkerUnavailable
+        expr: sentinel_worker_healthy == 0
+        for: 2m
+        annotations:
+          summary: Check the worker heartbeat and release identity.
+      - alert: SentinelQueueDelayed
+        expr: sentinel_jobs_overdue == 1
+        for: 3m
+        annotations:
+          summary: Inspect queue ages in Platform health.
+      - alert: SentinelDiskPressure
+        expr: sentinel_disk_available_bytes / sentinel_disk_total_bytes < 0.10
+        for: 5m
+        annotations:
+          summary: Less than 10 percent available on the application volume.
+      - alert: SentinelPoolPressure
+        expr: sentinel_db_pool_checked_out / sentinel_db_pool_limit > 0.8
+        for: 5m
+        annotations:
+          summary: High database connection usage in the API process.
+      - alert: SentinelBackupUnverified
+        expr: sentinel_backup_recent == 0
+        for: 10m
+        annotations:
+          summary: Check the local backup job and its verification marker.
+      - alert: SentinelOffsiteUnverified
+        expr: sentinel_offsite_recent == 0
+        for: 10m
+        annotations:
+          summary: Check the remote backup job and snapshot checksum.
+      - alert: SentinelDeliveryFailures
+        expr: sentinel_failed_deliveries + sentinel_failed_schedules > 0
+        for: 5m
+        annotations:
+          summary: Inspect failed notifications and scheduled reports.
+      - alert: SentinelServerErrors
+        expr: sum(increase(sentinel_http_requests_total{status="5xx"}[5m])) >= 5
+        annotations:
+          summary: At least five server errors estimated in five minutes.

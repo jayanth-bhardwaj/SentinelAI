@@ -369,7 +369,17 @@ def push(report, continuous=False):
             "X-Sentinel-Collector": "connector/2.0",
         },
     )
-    client = build_opener(NoRedirect)
+    if any(
+        k in os.environ
+        for k in ("SENTINEL_CLIENT_CERT", "SENTINEL_CLIENT_KEY", "SENTINEL_SERVER_CA")
+    ):
+        if __package__:
+            from .sentinel_outbox import private_client
+        else:
+            from sentinel_outbox import private_client
+        sender = private_client(endpoint, NoRedirect)
+    else:
+        sender = build_opener(NoRedirect)
     # Keep one immutable payload. A lost response may follow a committed write.
     delay = 2
     attempt = 0
@@ -377,7 +387,7 @@ def push(report, continuous=False):
         attempt += 1
         wait = delay
         try:
-            with client.open(req, timeout=15) as response:
+            with sender.open(req, timeout=15) as response:
                 result = json.loads(response.read(1024))
                 accepted, duplicates = result["accepted"], result["duplicates"]
                 if (

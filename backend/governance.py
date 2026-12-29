@@ -220,8 +220,8 @@ def revoke(db, user, current, device_id):
     return {"ok": True}
 
 
-def backup_status(now):
-    path = os.getenv("SENTINEL_BACKUP_STATUS")
+def backup_status(now, setting="SENTINEL_BACKUP_STATUS"):
+    path = os.getenv(setting)
     if not path:
         return {"state": "Unconfigured"}
     try:
@@ -236,6 +236,12 @@ def backup_status(now):
 
 def health(db, user):
     access.require_admin(user)
+    return platform_snapshot(db)
+
+
+def platform_snapshot(db):
+    from .observability import resources
+
     now = int(time.time())
     jobs = {}
     for key, column in (
@@ -248,12 +254,15 @@ def health(db, user):
         ("Retention", Project.purge_at),
     ):
         q = select(func.count(column), func.min(column)).where(column <= now)
+        if column is Project.training_due:
+            q = q.where(Project.auto_train.is_(True))
         if column is Incident.escalate_at:
             q = q.where(Incident.ended.is_(None), Incident.acknowledged.is_(None))
         count, oldest = db.execute(q).one()
         jobs[key] = {"due": count, "oldest": oldest}
     return {
         "checked": now,
+        "resources": resources(db, now),
         "overdue": maintenance.overdue(db, now),
         "jobs": jobs,
         "failed_deliveries": db.scalar(
@@ -263,6 +272,7 @@ def health(db, user):
             select(func.count()).select_from(ReportSchedule).filter_by(state="failed")
         ),
         "backup": backup_status(now),
+        "offsite": backup_status(now, "SENTINEL_OFFSITE_STATUS"),
     }
 
 

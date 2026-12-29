@@ -94,11 +94,22 @@ def send(endpoint, key, data, continuous=False):
             "X-Sentinel-Collector": "agent/2.0",
         },
     )
+    if any(
+        k in os.environ
+        for k in ("SENTINEL_CLIENT_CERT", "SENTINEL_CLIENT_KEY", "SENTINEL_SERVER_CA")
+    ):
+        if __package__:
+            from .sentinel_outbox import private_client
+        else:
+            from sentinel_outbox import private_client
+        sender = private_client(endpoint, NoRedirect)
+    else:
+        sender = client
     delay = 2
     attempt = 0
     while True:
         try:
-            with client.open(req, timeout=10) as response:
+            with sender.open(req, timeout=10) as response:
                 result = json.loads(response.read(1024))
                 if isinstance(result, dict) and (
                     result.get("accepted") == 1 or result.get("duplicates") == 1

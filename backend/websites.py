@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from . import runtime
+from . import observability, runtime
 from .database import Project, engine
 
 PERIOD = 60
@@ -267,6 +267,7 @@ async def supervise(name, start, *args):
             logger.error(
                 "Worker %s stopped (%s). Restarting.", name, type(exc).__name__
             )
+        observability.event("worker_restart", loop=name)
         await asyncio.sleep(5)
 
 
@@ -278,6 +279,8 @@ async def run_workers():
     tasks = [asyncio.create_task(supervise("website", worker)) for _ in range(3)]
     if runtime.PRODUCTION:
         tasks.append(asyncio.create_task(supervise("heartbeat", runtime.heartbeat)))
+    elif os.getenv("SENTINEL_WORKERS") != "external":
+        tasks.append(asyncio.create_task(supervise("heartbeat", local_heartbeat)))
     tasks.append(asyncio.create_task(supervise("trainer", trainer, engine)))
     tasks.append(asyncio.create_task(supervise("retention", retention, engine)))
     tasks.append(asyncio.create_task(supervise("cleanup", cleanup, engine)))
@@ -291,15 +294,23 @@ async def run_workers():
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+async def local_heartbeat():
+    while True:
+        observability.embedded_beat = int(time.time())
+        await asyncio.sleep(15)
+
+
 @asynccontextmanager
 async def lifespan(app):
     runtime.startup()
-    if os.getenv("SENTINEL_WORKERS") == "external":
-        yield
-        return
-    task = asyncio.create_task(run_workers())
-    try:
-        yield
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+    with observability.tracing():
+        if os.getenv("SENTINEL_WORKERS") == "external":
+            yield
+            return
+        task = asyncio.create_task(run_workers())
+        try:
+            yield
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            observability.embedded_beat = None

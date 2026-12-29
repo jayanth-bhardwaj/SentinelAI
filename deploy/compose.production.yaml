@@ -9,12 +9,14 @@ x-service: &app
   tmpfs: ["/tmp:rw,nosuid,nodev,size=128m,mode=1777"]
   stop_grace_period: 45s
   environment: &runtime
+    SENTINEL_JSON_LOGS: "1"
     SENTINEL_DESTINATIONS_FILE: "${SENTINEL_DESTINATIONS_FILE:-}"
     SENTINEL_SMTP_HOST: "${SENTINEL_SMTP_HOST:-}"
     SENTINEL_SMTP_PORT: "${SENTINEL_SMTP_PORT:-465}"
     SENTINEL_SMTP_FROM: "${SENTINEL_SMTP_FROM:-}"
     SENTINEL_SMTP_USER: "${SENTINEL_SMTP_USER:-}"
     SENTINEL_SMTP_PASSWORD_FILE: "${SENTINEL_SMTP_PASSWORD_FILE:-}"
+    SENTINEL_OFFSITE_STATUS: "${SENTINEL_CONTAINER_OFFSITE_STATUS:-}"
     SENTINEL_BACKUP_STATUS: "${SENTINEL_CONTAINER_BACKUP_STATUS:-}"
     DATABASE_URL_FILE: /run/sentinel/database.url
     SENTINEL_REGISTRATION: "${SENTINEL_REGISTRATION:-closed}"
@@ -59,6 +61,8 @@ services:
     restart: unless-stopped
     environment:
       <<: *runtime
+      SENTINEL_METRICS_TOKEN_FILE: "${SENTINEL_METRICS_TOKEN_FILE:-}"
+      SENTINEL_TRACE_ENDPOINT: "${SENTINEL_TRACE_ENDPOINT:-}"
       FORWARDED_ALLOW_IPS: "172.28.139.2"
     networks: [edge]
     healthcheck:

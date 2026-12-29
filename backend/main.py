@@ -30,6 +30,7 @@ from . import (
     governance,
     learning,
     maintenance,
+    observability,
     operations,
     projects,
     report_files,
@@ -464,6 +465,19 @@ def organization(user: Actor, db: DB):
 @app.post("/api/organization")
 def edit_organization(body: governance.TeamChange, user: Actor, db: DB):
     return governance.change(db, user, body)
+
+
+app.middleware("http")(observability.observe)
+
+
+@app.get("/internal/metrics", include_in_schema=False)
+def metrics(request: Request, db: DB):
+    observability.authorize(request.headers.get("authorization"))
+    return Response(
+        observability.exposition(governance.platform_snapshot(db)),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/api/admin/health")

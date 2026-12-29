@@ -1,0 +1,47 @@
+name: sentinel-monitoring
+x-service: &base
+  restart: unless-stopped
+  user: "10001:10001"
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  read_only: true
+  logging:
+    driver: local
+    options: {max-size: "10m", max-file: "3"}
+
+services:
+  prometheus:
+    <<: *base
+    image: prom/prometheus:v3.5.0
+    networks: [edge, default]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=7d", "--storage.tsdb.retention.size=1GB"]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/sentinel.rules.yml:/etc/prometheus/sentinel.rules.yml:ro
+      - ${SENTINEL_CONFIG:?configuration root}/runtime/metrics.token:/run/sentinel/token:ro
+      - ${SENTINEL_MONITOR_DATA:?storage root}/prometheus:/prometheus
+
+  alertmanager:
+    <<: *base
+    image: prom/alertmanager:v0.28.1
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager", "--cluster.listen-address="]
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ${SENTINEL_CONFIG}/monitoring/webhook:/run/sentinel/webhook:ro
+      - ${SENTINEL_MONITOR_DATA}/alertmanager:/alertmanager
+
+  collectors:
+    <<: *base
+    profiles: [collectors]
+    image: caddy:2.10.2-alpine
+    networks: [edge]
+    ports: ["127.0.0.1:9443:9443"]
+    tmpfs: ["/data:uid=10001,gid=10001", "/config:uid=10001,gid=10001"]
+    volumes:
+      - ./monitoring/collectors.Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${SENTINEL_CONFIG}/collectors:/run/tls:ro
+
+networks:
+  edge:
+    external: true
+    name: sentinel-production_edge

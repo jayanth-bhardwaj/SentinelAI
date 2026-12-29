@@ -40,3 +40,27 @@
   width: 100%;
   min-width: 0;
 }
+.professional .runtime-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.professional .runtime-grid > div {
+  padding: 15px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel), black 18%);
+}
+.professional .runtime-grid dt,
+.professional .runtime-grid small {
+  font-size: 12px;
+  color: var(--text);
+}
+.professional .runtime-grid dd {
+  margin: 8px 0;
+  font: 500 19px var(--mono);
+}
+.professional .runtime-grid [data-warning="true"] dd {
+  color: #ffc064;
+}
