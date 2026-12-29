@@ -1,3 +1,5 @@
+import { Discovery } from "./Discovery";
+import type { Project } from "./guides";
 import { useState } from "react";
 import { ArrowRight, Compass, Search, ArrowUpLeft } from "lucide-react";
 import { guides, type Kind, type Connector } from "./guides";
@@ -87,7 +89,9 @@ function suggestions(query: string, kinds: Kind[]): Suggestion[] {
 
 export function Advisor({
   start,
+  created,
 }: {
+  created: (services: Project[]) => void;
   start: (kind: Kind | "file", url?: string, source?: Connector) => void;
 }) {
   const [text, type] = useState(""),
@@ -254,6 +258,7 @@ export function Advisor({
           Suggest setup <ArrowRight size={15} />
         </button>
       </form>
+      <Discovery key={repo} repo={repo} created={created} />
       {requested && (
         <article className="card pad" aria-live="polite">
           <h2>Suggested monitoring plan</h2>

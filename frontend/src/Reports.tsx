@@ -37,6 +37,7 @@ type Report = {
   availability: number | null;
   sla: string;
   requests: number;
+  expected?: number;
   errors: number;
   opened: number;
   critical: number;
@@ -207,7 +208,10 @@ export function Reports({ projects }: { projects: Project[] }) {
                   [
                     "Request errors",
                     r.requests ? r.errors : "—",
-                    r.requests + " requests",
+                    r.requests +
+                      " requests · " +
+                      (r.expected || 0) +
+                      " expected outcomes",
                   ],
                   [
                     "Mean detection time",

@@ -22,6 +22,7 @@ frontend/**
 !frontend/src/**
 !frontend/public/
 !frontend/public/*.py
+!frontend/public/sentinel_store.sql
 **/.env*
 **/__pycache__/
 **/*.pem

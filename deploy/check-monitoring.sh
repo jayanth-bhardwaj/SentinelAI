@@ -7,6 +7,16 @@ trap 'rm -rf -- "$work"' EXIT
 export COMPOSE_DISABLE_ENV_FILE=1 SENTINEL_CONFIG=$work SENTINEL_MONITOR_DATA=$work
 SENTINEL_IMAGE=sentinel:check SENTINEL_DOMAIN=monitor.example.org \
   docker compose --env-file /dev/null -f compose.production.yaml -f compose.journal.yaml --profile tools config --quiet
+SENTINEL_IMAGE=sentinel:check SENTINEL_DOMAIN=localhost \
+  docker compose --env-file /dev/null -f compose.production.yaml -f compose.private.yaml --profile tools config --format json > "$work/private.json"
+python3 - "$work/private.json" <<'CHECK'
+import json, sys
+with open(sys.argv[1]) as config:
+    stack = json.load(config)
+ports = [(name, port.get("host_ip"), str(port["published"])) for name, service in stack["services"].items() for port in service.get("ports", [])]
+assert ports == [("proxy", "127.0.0.1", "8443")], ports
+assert stack["name"] == "sentinel-private"
+CHECK
 compose=(docker compose --env-file /dev/null -f compose.monitoring.yaml --profile collectors)
 "${compose[@]}" config --quiet
 image() { "${compose[@]}" config --images | grep "^$1:"; }
@@ -16,6 +26,8 @@ cp "$work/server.crt" "$work/collector-ca.crt"
 printf '%s\n' https://example.invalid/notifications > "$work/webhook"
 openssl rand -hex 32 > "$work/token"
 run=(docker run --rm --network none --user 0:0)
+"${run[@]}" -v "$PWD/Caddyfile.private:/etc/caddy/Caddyfile:ro" \
+  "$(image caddy)" caddy validate --config /etc/caddy/Caddyfile
 "${run[@]}" -v "$work:/run/tls:ro" -v "$PWD/monitoring/collectors.Caddyfile:/etc/caddy/Caddyfile:ro" \
   "$(image caddy)" caddy validate --config /etc/caddy/Caddyfile
 "${run[@]}" --entrypoint /bin/promtool -v "$work:/run/sentinel:ro" -v "$PWD/monitoring:/etc/prometheus:ro" \

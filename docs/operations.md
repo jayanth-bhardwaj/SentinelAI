@@ -91,7 +91,7 @@ The buffer stores readings on disk in plaintext. Protect the file and its direct
 
 ### Native OpenTelemetry receiver
 
-Use OTLP over HTTP with JSON, known content length, no compression and a service Bearer key. Configure the proxy to pass only the intended receiver paths. Send at most 256 records and 256 KiB per request. Strip raw content and sensitive fields in the exporter. The receiver keeps a limited projection of each supported record.
+Use OTLP over HTTP with JSON or protobuf (application/x-protobuf), known content length, no compression and a service Bearer key. Configure the proxy to pass only the intended receiver paths. Send at most 256 records and 256 KiB per request. Strip raw content and sensitive fields in the exporter. The receiver keeps a limited projection of each supported record.
 
 | POST path | Accepted input |
 | --- | --- |

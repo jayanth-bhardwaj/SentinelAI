@@ -440,6 +440,28 @@
 .advisor {
   margin: 18px 0 22px;
 }
+.repo-plan {
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+.repo-plan summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.repo-plan input {
+  max-width: 100%;
+}
+.repo-plan .repo-source {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 14px 0;
+  line-height: 1.5;
+}
+.repo-plan .repo-source input {
+  width: auto;
+  flex: none;
+}
 .advisor form {
   display: flex;
   align-items: center;

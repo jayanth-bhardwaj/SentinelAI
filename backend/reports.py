@@ -14,7 +14,7 @@ from pydantic import Field
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from . import alerts, delivery, projects
+from . import alerts, business, delivery, projects
 from .database import Incident, Observation, Project, ReportSchedule, User
 
 Period = Literal["daily", "weekly", "monthly"]
@@ -118,7 +118,8 @@ def summarize(db, p, period, anchor, now, target):
             Observation.received < end,
         )
     )
-    requests = errors = 0
+    requests = errors = expected = 0
+    stages = {}
     for at, origin, m in rows:
         b = bins[(at - start) // step]
         b["samples"] += 1
@@ -127,7 +128,10 @@ def summarize(db, p, period, anchor, now, target):
             b["passed"] += int(100 <= m.get("status", 600) < 400)
         if origin == "request":
             requests += 1
-            errors += int(m["status"] >= 400)
+            errors += int(business.failed(m))
+            expected += int(bool(m.get("expected")))
+        if origin == "business":
+            stages[m["stage"]] = stages.get(m["stage"], 0) + 1
         for k in METRICS:
             if isinstance(m.get(k), (int, float)):
                 b[k].append(m[k])
@@ -210,6 +214,8 @@ def summarize(db, p, period, anchor, now, target):
         ),
         "requests": requests,
         "errors": errors,
+        "expected": expected,
+        "business": stages,
         "averages": averages,
         "trend": bins,
         "opened": opened,

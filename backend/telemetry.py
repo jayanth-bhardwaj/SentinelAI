@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
-from . import projects
+from . import business, projects
 from .projects import Payload
 
 Label = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_./:@{}-]{1,96}$")]
@@ -35,6 +35,24 @@ class RequestSpan(Record):
     latency_ms: float = Field(ge=0, le=86400000)
     span_id: Trace | None = None
     parent_span: Trace | None = None
+
+    expected: Literal["signed_out", "card_declined"] | None = None
+
+    @model_validator(mode="after")
+    def check_outcome(self):
+        if (
+            self.expected
+            and business.EXPECTED.get((self.method, self.route, self.status))
+            != self.expected
+        ):
+            raise ValueError("Outcome does not match the route and status")
+        return self
+
+
+class Business(Record):
+    kind: Literal["business"]
+    transaction: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
+    stage: business.Stage
 
 
 class Log(Record):
@@ -82,7 +100,7 @@ class Advisory(Record):
 class Packet(Payload):
     events: list[
         Annotated[
-            RequestSpan | Log | Metric | Security | Advisory,
+            RequestSpan | Business | Log | Metric | Security | Advisory,
             Field(discriminator="kind"),
         ]
     ] = Field(min_length=1, max_length=30)

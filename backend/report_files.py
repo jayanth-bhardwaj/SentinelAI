@@ -66,6 +66,10 @@ def csv_bytes(r):
     ]
     writer.writerow([k + "_seconds" if k in ("mttd", "mttr") else k for k in cols])
     writer.writerow([r[k] for k in cols])
+    if r.get("business") or r.get("expected"):
+        writer.writerow(["Expected HTTP outcomes", r["expected"]])
+        writer.writerow(["Transaction stage", "Events"])
+        writer.writerows(sorted(r["business"].items()))
     writer.writerow([])
     writer.writerow(
         [
@@ -199,6 +203,14 @@ def pdf_bytes(r):
             576,
             f"{r['passed']} of {r['checks']} website checks passed   ·   {r['requests']} requests   ·   {r['errors']} request errors   ·   Total arrivals {r['samples']}",
         )
+        if r.get("business") or r.get("expected"):
+            b = r["business"]
+            line(
+                36,
+                561,
+                f"Expected HTTP outcomes {r['expected']}   ·   Orders {b.get('order_created', 0)}   ·   Paid {b.get('paid', 0)}   ·   Declines {b.get('declined', 0)}   ·   Receipts {b.get('receipt_sent', 0)}",
+                9,
+            )
         line(36, 548, "Service activity and average resource usage", 13)
         widths = [104, 57, 57, 57, 58, 56, 65, 67]
         row(

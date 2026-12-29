@@ -222,7 +222,16 @@ def advisories(report, at):
 
 
 allowed = {
-    "request": {"method", "route", "latency_ms", "status", "span_id", "parent_span"},
+    "business": {"transaction", "stage"},
+    "request": {
+        "expected",
+        "method",
+        "route",
+        "latency_ms",
+        "status",
+        "span_id",
+        "parent_span",
+    },
     "log": {"level", "category", "code"},
     "metric": {"value"},
     "security": {"event", "actor", "zone"},

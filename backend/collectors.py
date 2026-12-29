@@ -179,6 +179,10 @@ def project_event(signal, label, record, metric_name):
 
 def receive(db, auth, signal, body):
     p = projects.authenticate_source(db, auth)
+    if isinstance(body, bytes):
+        from .otlp_wire import decode
+
+        body = decode(signal, body)
     rejected = 0
     events = []
     try:

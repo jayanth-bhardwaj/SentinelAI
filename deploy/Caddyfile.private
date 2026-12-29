@@ -1,0 +1,17 @@
+{
+    admin off
+    auto_https disable_redirects
+}
+
+https://localhost {
+    tls internal
+    header {
+        Referrer-Policy "no-referrer"
+        -Server
+    }
+    request_body {
+        max_size 2097152
+    }
+    respond /internal/* 404
+    reverse_proxy api:8100
+}

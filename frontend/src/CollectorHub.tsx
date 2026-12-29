@@ -82,6 +82,33 @@ export function CollectorHub({
       </p>
       <details>
         <summary>Installation and OpenTelemetry</summary>
+        <h3>Automatic API and order collection</h3>
+        <p>
+          Download the{" "}
+          <a href="/sentinel_agent.py" download>
+            ASGI agent
+          </a>{" "}
+          and provider connector below. Set SENTINEL_ASGI to your application
+          import path and SENTINEL_QUEUE to a private SQLite file. Start{" "}
+          <code>uvicorn sentinel_agent:create_app --factory</code>. Run{" "}
+          <code>python sentinel_agent.py requests</code> separately with the
+          same queue and the API service key.
+        </p>
+        <p>
+          For Staging Store, set SENTINEL_PROFILE to store on the API. Install
+          the{" "}
+          <a download href="/sentinel_store.sql">
+            read-only view
+          </a>{" "}
+          and{" "}
+          <a download href="/sentinel_store.py">
+            order adapter
+          </a>
+          . Use a separate queue and Transactions key, plus
+          SENTINEL_STORE_DSN_FILE and SENTINEL_ALIAS_FILE. Start{" "}
+          <code>python sentinel_agent.py store</code>. Keep the alias secret
+          stable and private.
+        </p>
         <p>
           Download the{" "}
           <a href="/sentinel_connect.py" download>
@@ -100,11 +127,12 @@ export function CollectorHub({
           1,000 pending reports. Restart with the original settings to replay.
         </p>
         <p>
-          For OTLP/HTTP JSON, use this server with /v1/traces, /v1/metrics or
-          /v1/logs. Send the service key as a Bearer token. Use server spans
-          with route templates, a single unlabelled gauge matching the custom
-          metric name, or log severity numbers. Omit sensitive attributes and
-          text at the source. Send at most 256 records and 256 KiB per request.
+          For uncompressed OTLP/HTTP JSON or protobuf, use this server with
+          /v1/traces, /v1/metrics or /v1/logs. Send the service key as a Bearer
+          token. Use server spans with route templates, a single unlabelled
+          gauge matching the custom metric name, or log severity numbers. Omit
+          sensitive attributes and text at the source. Send at most 256 records
+          and 256 KiB per request.
         </p>
       </details>
       {roots.length > 0 && (

@@ -26,12 +26,14 @@ from . import (
     collectors,
     copilot,
     dashboard,
+    discovery,
     github,
     governance,
     learning,
     maintenance,
     observability,
     operations,
+    otlp_wire,
     projects,
     report_files,
     reports,
@@ -601,6 +603,19 @@ def stop(run_id: int, user: Operator, db: DB):
     return run
 
 
+@app.post("/api/discovery/github")
+def inspect_repo(source: projects.Connector, user: Actor, db: DB):
+    projects.require_member(user, True)
+    limit_attempts(("github", user.id))
+    db.rollback()
+    return discovery.discover(source)
+
+
+@app.post("/api/discovery/setup", status_code=201)
+def create_plan(body: discovery.Plan, user: Actor, db: DB):
+    return discovery.setup(db, user, body)
+
+
 @app.post("/api/projects", status_code=201)
 def create_project(body: projects.NewProject, user: Actor, db: DB):
     if body.website:
@@ -744,15 +759,17 @@ def ingest_event(
 
 
 @app.post("/v1/{signal}")
-def otlp(signal: collectors.Signal, body: dict, request: Request, db: DB):
-    if (
-        request.headers.get("content-type", "").split(";")[0].lower()
-        != "application/json"
-    ):
-        raise HTTPException(415, "Use OTLP/HTTP JSON.")
-    return collectors.receive(
+def otlp(
+    signal: collectors.Signal,
+    request: Request,
+    db: DB,
+    payload: Annotated[tuple, Depends(otlp_wire.payload)],
+):
+    body, binary = payload
+    result = collectors.receive(
         db, request.headers.get("authorization", ""), signal, body
     )
+    return otlp_wire.reply(signal, result) if binary else result
 
 
 @app.post("/api/projects/{pid}/bulk-services")
@@ -857,9 +874,20 @@ def explore(
     trace: str = Query("", max_length=64),
     route: str = Query("", max_length=96),
     all_services: bool = False,
+    transaction: str = Query("", pattern=r"^([0-9a-f]{32})?$"),
 ):
     return operations.explore(
-        db, user, pid, start, end, before, origin, trace, route, all_services
+        db,
+        user,
+        pid,
+        start,
+        end,
+        before,
+        origin,
+        trace,
+        route,
+        all_services,
+        transaction,
     )
 
 

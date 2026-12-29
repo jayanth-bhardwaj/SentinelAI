@@ -102,6 +102,9 @@ type Snapshot = {
   }[];
 };
 type WindowData = {
+  outcomes?: Record<string, number>;
+  business?: Record<string, number>;
+  truncated?: boolean;
   requests: number;
   per_minute: number;
   latency: number | null;
@@ -120,6 +123,7 @@ type Entry = {
   origin: string;
   timestamp: number | null;
   received: number;
+  transaction?: string;
   trace_id?: string;
   route?: string;
   span_id?: string;
@@ -459,6 +463,34 @@ function Traffic({
       {w && (
         <>
           <Stats items={s.settings.widgets.map((k) => metrics[k])} />
+          {w.truncated && (
+            <p>
+              Showing the latest 10,000 arrivals. Shorten the window to see all
+              events.
+            </p>
+          )}
+          {!!Object.keys(w.business || {}).length && (
+            <Block title="Transaction events">
+              <p>
+                Each stage counts recorded events, including retries. Select
+                Business in Explore and open an order to follow its history.
+              </p>
+              <Stats
+                items={Object.entries(w.business || {}).map(
+                  ([k, v]): [string, number] => [label(k), v],
+                )}
+              />
+            </Block>
+          )}
+          {!!w.requests && w.outcomes && (
+            <p>
+              {w.outcomes.server_error || 0} server errors ·{" "}
+              {w.outcomes.client_error || 0} client errors ·{" "}
+              {w.outcomes.signed_out || 0} signed-out checks ·{" "}
+              {w.outcomes.card_declined || 0} expected declines. Expected
+              outcomes keep their HTTP status and are excluded from error rates.
+            </p>
+          )}
           <Block
             title="Endpoint performance"
             action={
@@ -563,6 +595,7 @@ function Explorer({
         "file",
         "website",
         "request",
+        "business",
         "metric",
         "log",
         "security",
@@ -622,6 +655,17 @@ function Explorer({
                 name="route"
                 maxLength={96}
                 defaultValue={params.get("route") || ""}
+              />
+            </label>
+          )}
+          {!security && (
+            <label>
+              Order alias
+              <input
+                name="transaction"
+                defaultValue={params.get("transaction") || ""}
+                pattern="[a-f0-9]{32}"
+                maxLength={32}
               />
             </label>
           )}
@@ -707,6 +751,21 @@ function Explorer({
                       {label(k)} <b>{String(v)}</b>{" "}
                     </span>
                   ))}
+                {r.transaction && (
+                  <button
+                    className="link"
+                    onClick={() =>
+                      search(
+                        new URLSearchParams({
+                          transaction: r.transaction!,
+                          all_services: "true",
+                        }),
+                      )
+                    }
+                  >
+                    Order history <ArrowRight size={13} />
+                  </button>
+                )}
                 {r.trace_id && (
                   <button
                     className="link"

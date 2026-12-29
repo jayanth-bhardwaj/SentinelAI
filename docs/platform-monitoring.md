@@ -40,7 +40,7 @@ Prometheus reads `/internal/metrics` every 30 seconds on the Docker bridge. Rete
 
 Production Compose sets `SENTINEL_JSON_LOGS=1` for bounded HTTP event fields and worker restart records. The groups are api, ingest and health. Values exclude raw paths, query strings, identities and request bodies. Keep proxy access logs off. Review logs from dependencies separately. The default Docker logs rotate locally. Set `SENTINEL_JOURNAL=1` for the release script to include the optional [journald override](../deploy/compose.journal.yaml) on a supported Linux Docker host with Compose 2.24.4 or later. This collects logs in the host journal. Configure retention and a trusted forwarding agent separately for cross-host aggregation.
 
-For optional sampled request spans, set `SENTINEL_TRACE_ENDPOINT` to a trusted HTTPS OTLP HTTP/protobuf traces URL. Only a collector in the same network namespace can use loopback HTTP. The application samples ten percent of API requests with a bounded queue. Route groups and HTTP status are recorded. This exporter is separate from the project's JSON-only ingest endpoints. Never direct it back to SentinelAI. The HTTP duration histogram measures time to response headers.
+For optional sampled request spans, set `SENTINEL_TRACE_ENDPOINT` to a trusted HTTPS OTLP HTTP/protobuf traces URL. Only a collector in the same network namespace can use loopback HTTP. The application samples ten percent of API requests with a bounded queue. Route groups and HTTP status are recorded. This exporter is separate from the project ingestion endpoints. Never direct it back to SentinelAI. The HTTP duration histogram measures time to response headers.
 
 ## Mutual TLS collector route
 

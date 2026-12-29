@@ -13,6 +13,7 @@ from .metrics import FEATURES
 
 LIVE = {
     "request",
+    "business",
     "log",
     "metric",
     "website",
@@ -85,7 +86,18 @@ def configure(db, p, body):
 
 
 def signals(metrics):
-    if "status" in metrics or "level" in metrics:
+    if metrics.get("stage") in (
+        "payment_error",
+        "receipt_failed",
+        "paid",
+        "receipt_sent",
+    ):
+        yield (
+            "failures",
+            metrics["stage"],
+            metrics["stage"] in ("payment_error", "receipt_failed"),
+        )
+    if not metrics.get("expected") and ("status" in metrics or "level" in metrics):
         failed = metrics.get("status", 0) >= 400 or metrics.get("level") in (
             "error",
             "critical",

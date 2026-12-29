@@ -353,7 +353,7 @@ def save_readings(db, p, rows, origin):
             elif origin in {"security", "advisory"}:
                 security_events.evaluate(db, p, reading)
         trim(db, p)
-        if origin not in {"security", "advisory", "log"}:
+        if origin not in {"security", "advisory", "log", "business"}:
             p.queue_learning()
     return {"accepted": len(pending), "duplicates": len(rows) - len(pending)}
 

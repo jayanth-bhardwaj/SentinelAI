@@ -1,6 +1,8 @@
 # SentinelAI
 Intelligent Cloud Operations & Security Platform
 
+[Discover a repository, connect a private staging store and verify delivery](docs/private-staging.md)
+
 [Production setup, release checks and rollback](docs/production.md) · [Release notes](CHANGELOG.md)
 
 [Private platform monitoring](docs/platform-monitoring.md) · [Real Project 1 system design](docs/real-project-1.md) · [Project 1 PDF](docs/Real-Project-1.pdf)

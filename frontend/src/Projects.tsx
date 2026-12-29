@@ -1681,7 +1681,16 @@ export function Projects({
                   {space.projects.length > 0 && (
                     <h2 className="new-title">Start another project</h2>
                   )}
-                  <Advisor start={start} />
+                  <Advisor
+                    start={start}
+                    created={(items) => {
+                      setSpace((s) => ({
+                        ...s,
+                        projects: [...items, ...s.projects],
+                      }));
+                      go(items[0], "Connect");
+                    }}
+                  />
                   <div className="choices">
                     <button
                       className="card optfile"

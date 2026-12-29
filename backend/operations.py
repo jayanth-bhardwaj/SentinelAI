@@ -2,13 +2,14 @@
 
 import math
 import time
+from collections import Counter
 from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import Field
 from sqlalchemy import func, or_, select
 
-from . import alerts, delivery, projects
+from . import alerts, business, delivery, projects
 from .database import Delivery, Incident, Observation, Project, ProjectAccess, User
 
 Environment = Literal["development", "staging", "production"]
@@ -288,7 +289,19 @@ def summary(db, user, pid):
     }
 
 
-def explore(db, user, pid, start, end, before, origin, trace, route, all_services):
+def explore(
+    db,
+    user,
+    pid,
+    start,
+    end,
+    before,
+    origin,
+    trace,
+    route,
+    all_services,
+    transaction="",
+):
     p = projects.readable(db, user, pid)
     ids = [s.id for s in family(db, p)] if all_services else [p.id]
     if start > end:
@@ -303,6 +316,11 @@ def explore(db, user, pid, start, end, before, origin, trace, route, all_service
         q = q.where(Observation.trace_id == trace)
     if route:
         q = q.where(Observation.metrics["route"].as_string() == route)
+    if transaction:
+        q = q.where(
+            Observation.origin == "business",
+            Observation.metrics["transaction"].as_string() == transaction,
+        )
     if before:
         q = q.where(Observation.id < before)
     entries = list(db.scalars(q.order_by(Observation.id.desc()).limit(201)))
@@ -338,6 +356,7 @@ def window(db, user, pid, minutes):
         )
     )
     # Retention may contain fewer samples than the requested interval.
+    truncated = len(records) > 10000
     records = records[:10000]
     requests = [m for o, m, _ in records if o == "request"]
     durations = sorted(m["latency_ms"] for m in requests)
@@ -345,13 +364,16 @@ def window(db, user, pid, minutes):
     for m in requests:
         row = stats.setdefault(m["route"], {"requests": 0, "errors": 0, "total": 0})
         row["requests"] += 1
-        row["errors"] += int(m["status"] >= 400)
+        row["errors"] += int(business.failed(m))
         row["total"] += m["latency_ms"]
     security = [m for o, m, _ in records if o == "security"]
     custom = next((m["value"] for o, m, _ in records if "value" in m), None)
     return {
         "count": len(records),
         "requests": len(requests),
+        "truncated": truncated,
+        "outcomes": dict(Counter(business.classification(m) for m in requests)),
+        "business": dict(Counter(m["stage"] for o, m, _ in records if o == "business")),
         "per_minute": round(len(requests) / minutes, 2),
         "errors": sum(r["errors"] for r in stats.values()),
         "latency": durations[math.ceil(0.95 * len(durations)) - 1]

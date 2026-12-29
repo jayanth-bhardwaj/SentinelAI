@@ -1,0 +1,29 @@
+[Unit]
+Description=SentinelAI private collector (%i)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=sentinel-collector
+UMask=0077
+WorkingDirectory=/opt/sentinel-agent
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=/etc/sentinel-agent/%i.conf
+StateDirectory=sentinel-agent-%i
+StateDirectoryMode=0700
+ExecStart=/opt/sentinel-agent/venv/bin/python sentinel_agent.py %i
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=192M
+
+[Install]
+WantedBy=multi-user.target
