@@ -20,6 +20,8 @@ frontend/**
 !frontend/vite.config.ts
 !frontend/src/
 !frontend/src/**
+!frontend/tests/
+!frontend/tests/*.test.mjs
 !frontend/public/
 !frontend/public/*.py
 !frontend/public/sentinel_store.sql

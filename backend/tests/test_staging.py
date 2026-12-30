@@ -190,6 +190,8 @@ def test_correlate_and_classify(engine):
     send(c, h, dict(ordinary, event_id="3"), dict(ordinary, event_id="4", status=502))
     assert c.get(path + "/window").json()["errors"] == 2
     assert c.get(path + "/reports").json()["report"]["expected"] == 2
+    summary = c.post(path + "/copilot", json={"question": "How many HTTP failures?"})
+    assert summary.json()["headline"] == "2 failures in 4 reported outcomes"
     assert c.get(path).json()["incidents"]
     row = (
         4,

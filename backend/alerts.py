@@ -126,6 +126,13 @@ def evaluate(db, p, row):
             .with_for_update()
         )
     }
+    max_gap = freshness
+    if row.origin == "website":
+        from .websites import period
+
+        # Allow one scheduled interval plus 30s of worker/network jitter.
+        # Keep the freshness requirement for the reading itself unchanged.
+        max_gap = max(max_gap, period(p) + 30)
     for signal, value, failed in signals(row.metrics):
         key = f"{row.origin}:{signal}"
         tracker = state.get(key, {})
@@ -145,7 +152,7 @@ def evaluate(db, p, row):
             continue
         breach = failed if failed is not None else value >= threshold
         # Long gaps must not join two unrelated streaks.
-        if row.observed - tracker.get("at", 0) > freshness and row.origin != "github":
+        if row.observed - tracker.get("at", 0) > max_gap and row.origin != "github":
             tracker = {}
         bad = tracker.get("bad", 0) + 1 if breach else 0
         good = 0 if breach else tracker.get("good", 0) + 1

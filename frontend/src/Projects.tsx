@@ -73,6 +73,7 @@ import {
   type Field,
 } from "./inspect";
 import { guides, type Kind, type Project, type Connector } from "./guides";
+import { isError, isLiveSource, type Outcome } from "./outcomes";
 import "./projects.css";
 import { Governance } from "./Governance";
 import { Reports } from "./Reports";
@@ -89,7 +90,8 @@ const icons = {
 };
 const kinds = Object.keys(guides) as Kind[];
 const fields = Object.keys(signals) as Field[];
-type Entry = Reading & {
+type Entry = Reading & Outcome & {
+  stage?: string;
   id: number;
   received: number;
   origin: string;
@@ -125,8 +127,6 @@ type View =
 const preview = location.hostname.endsWith(".preview.chatgpt.site");
 const fmt = (value: number) =>
   value.toLocaleString("en-US", { maximumFractionDigits: 2 });
-const isError = (r: Reading) =>
-  (r.status ?? 0) >= 400 || r.level === "error" || r.level === "critical";
 const hasResult = (r: Reading) => r.status != null || r.level != null;
 const names = (r: Reading, p: Project) =>
   fields
@@ -565,8 +565,13 @@ function Readings({ rows, p }: { rows: Entry[]; p: Project }) {
                         (r.origin.endsWith("-log") ? " · Snapshot" : "")}
                 </td>
                 <td className={isError(r) ? "bad" : ""}>
-                  {r.event || r.advisory || r.route || r.code}{" "}
+                  {r.event || r.advisory || r.route || r.code || r.stage?.replaceAll("_", " ")}{" "}
                   {r.reason ? failure(r.reason) : names(r, p)}
+                  {r.expected && (
+                    <span className="observation-field">
+                      Expected · {r.expected.replaceAll("_", " ")}
+                    </span>
+                  )}
                   {r.category && (
                     <span className="observation-field">
                       Category · {r.category}
@@ -1303,12 +1308,7 @@ export function Projects({
         }
       />
     ) : null;
-  const lastPush = rows.find(
-    (r) =>
-      ["api", "request", "metric", "log", "security", "advisory"].includes(
-        r.origin,
-      ) || r.origin === p?.connector?.provider,
-  );
+  const lastPush = rows.find((r) => isLiveSource(r.origin, p?.connector?.provider));
   const age = lastPush && history ? history.now - lastPush.received : undefined;
   const status = stale
     ? "Disconnected"

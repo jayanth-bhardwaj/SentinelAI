@@ -29,12 +29,13 @@
   position: relative;
 }
 .dash-filters svg {
+  pointer-events: none;
   position: absolute;
   top: 12px;
   left: 11px;
   color: var(--text);
 }
-.dash-filters input {
+.dashboard .dash-filters input {
   padding-left: 36px;
 }
 .dash-stats {

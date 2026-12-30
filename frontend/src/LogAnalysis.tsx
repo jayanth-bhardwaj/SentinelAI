@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ArrowUpRight, ListFilter } from "lucide-react";
+import { isError as failed } from "./outcomes";
 import type { Reading } from "./inspect";
 import { stamp } from "./data";
 import { providerName } from "./Connectors";
@@ -7,8 +8,6 @@ import { providerName } from "./Connectors";
 type Event = Reading & { id: number; origin: string };
 const issue = (r: Event) =>
   r.category || ((r.status ?? 0) >= 400 ? "HTTP " + r.status : "Unclassified");
-const failed = (r: Event) =>
-  ["critical", "error"].includes(r.level || "") || (r.status ?? 0) >= 400;
 
 export function LogAnalysis({
   rows,

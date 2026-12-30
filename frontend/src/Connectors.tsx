@@ -79,6 +79,7 @@ export const providerName = (origin: string) =>
   (
     ({
       request: "HTTP requests",
+      business: "Business events",
       metric: "Metric stream",
       log: "Structured logs",
       security: "App security",

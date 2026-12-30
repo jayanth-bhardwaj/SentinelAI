@@ -5,10 +5,10 @@ import time
 from argparse import ArgumentParser
 from getpass import getpass
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from .database import Audit, User, engine
+from .database import Audit, Login, User, engine
 
 
 def provision(db, username, role, password):
@@ -25,7 +25,7 @@ def provision(db, username, role, password):
     return user
 
 
-if __name__ == "__main__":
+def main():
     cli = ArgumentParser()
     cli.add_argument("username")
     cli.add_argument("role", choices=["Administrator", "Analyst", "Member", "Viewer"])
@@ -55,7 +55,12 @@ if __name__ == "__main__":
                 )
         elif not user:
             cli.error("Unknown user")
-        user.role = args.role
+        if not args.create:
+            # Serialize with sign-in and invalidate sessions under the old role.
+            db.refresh(user, with_for_update=True)
+            if user.role != args.role:
+                db.execute(delete(Login).where(Login.user_id == user.id))
+                user.role = args.role
         db.add(
             Audit(
                 user_id=user.id,
@@ -64,3 +69,7 @@ if __name__ == "__main__":
             )
         )
         db.commit()
+
+
+if __name__ == "__main__":
+    main()

@@ -5,7 +5,7 @@ import re
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import model
+from . import business, model
 from .analytics import MIN_HISTORY
 from .metrics import FEATURES, Metric
 
@@ -190,6 +190,8 @@ def investigate(query, rows, incidents, analysis, metric_name):
         cite(row.id, row.origin, row.observed, " · ".join(details))
 
     def failure(row):
+        if row.origin == "request":
+            return business.failed(row.metrics)
         return row.metrics.get("status", 0) >= 400 or row.metrics.get("level") in (
             "critical",
             "error",

@@ -5,6 +5,8 @@ RUN npm ci --no-audit --no-fund
 COPY frontend/index.html frontend/tsconfig.json frontend/vite.config.ts ./
 COPY frontend/public/ public/
 COPY frontend/src/ src/
+COPY frontend/tests/*.test.mjs tests/
+RUN node --test tests/*.test.mjs
 ARG REVISION=local
 RUN SENTINEL_REVISION="$REVISION" npm run build
 
